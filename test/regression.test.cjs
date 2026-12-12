@@ -1,7 +1,5 @@
 'use strict';
 
-// Hồi quy cho các lỗi đã xác minh: bổ sung trên sổ cũ, mất nội dung khi ghép,
-// khóa sổ theo chỉ số, nhóm chưa có người nói, profile không hỗ trợ, nhãn mẫu.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const entry = require('../index.js');
@@ -11,114 +9,119 @@ function setup(options) {
   const host = makeHost(options);
   const app = entry.createApp(host);
   app.refresh();
+  app.setProfile('p-mem');
   return { host, app };
 }
 
-function approveFirst({ host, app }, from, to) {
-  app.setScope({ mode: 'replace', from, to });
-  app.previewSample();
-  app.approve();
-  return host.calls[0].doc;
+async function approveFirst({ app }) {
+  app.setScope({ mode: 'replace', from: 1, to: 30 });
+  await app.generate();
+  await app.approve();
 }
 
-test('bổ sung bị chặn khi sổ đã Cũ (không tái duyệt nguồn đã đổi)', () => {
+test('sửa nguồn đã duyệt ngừng chèn sổ và chặn bổ sung', async () => {
   const ctx = setup();
-  approveFirst(ctx, 1, 30);
+  await approveFirst(ctx);
   ctx.host.state.messages[4].mes += ' (đổi sau duyệt)';
   ctx.app.markSourcesChanged();
   ctx.app.setScope({ mode: 'extend', from: 25, to: 45 });
-  assert.throws(() => ctx.app.previewSample(), { code: 'STALE' });
+  await assert.rejects(ctx.app.generate(), { code: 'STALE' });
   assert.equal(ctx.host.calls.length, 1);
   assert.equal(ctx.app.view().status, 'stale');
+  assert.equal(ctx.host.state.prompt, '');
 });
 
-test('bổ sung giữ nguyên toàn bộ nội dung sổ cũ, không chỉ sự kiện mới', () => {
+test('bổ sung cho phép rút gọn câu cũ nhưng phải có bằng chứng cũ và mới', async () => {
   const ctx = setup();
-  approveFirst(ctx, 1, 30);
-  const before = ctx.app.view().currentMarkdown;
-  assert.match(before, /Mẫu tin 1:/);
-
-  ctx.app.setScope({ mode: 'extend', from: 25, to: 45 });
-  ctx.app.previewSample();
-  const draft = ctx.app.view().draftText;
-  assert.match(draft, /Mẫu tin 1:/);
-  assert.match(draft, /Mẫu tin 31:/);
-  ctx.app.approve();
-  const doc = ctx.host.calls[1].doc;
-  assert.match(doc.markdown, /Mẫu tin 1:/);
-  assert.match(doc.markdown, /Mẫu tin 31:/);
-  assert.equal(doc.sources.length, 44);
+  await approveFirst(ctx);
+  const { app, host } = ctx;
+  app.setScope({ mode: 'extend', from: 25, to: 45 });
+  const request = host.request;
+  const indices = Array.from({ length: 15 }, (_, i) => 31 + i).filter(i => i !== 42);
+  host.request = async () => JSON.stringify({ indices, markdown: sampleMarkdown(31), complete: true });
+  await assert.rejects(app.generate(), { code: 'EXTEND_DROPS_OLD' });
+  host.request = async () => JSON.stringify({ indices, markdown: sampleMarkdown(1), complete: true });
+  await assert.rejects(app.generate(), { code: 'INVALID_CITATION' });
+  host.request = request;
+  await app.generate();
+  assert.match(app.view().draftText, /#31/);
+  assert.match(app.view().draftText, /#1\)/);
+  await app.approve();
+  assert.equal(host.calls[1].doc.sources.length, 44);
 });
 
-test('đổi tên chat chuyển sổ sang khóa mới và dọn khóa cũ', () => {
-  const ctx = setup();
-  ctx.app.setScope({ mode: 'replace', from: 1, to: 30 });
-  ctx.app.previewSample();
-  ctx.app.approve();
-  const markdown = ctx.app.view().currentMarkdown;
-
-  ctx.host.setChat('renamed');
-  const moved = ctx.app.chatRenamed();
-  assert.equal(moved.moved, true);
-  assert.equal(ctx.app.view().status, 'ready');
-  assert.equal(ctx.app.view().currentMarkdown, markdown);
-  assert.equal(ctx.host.docs.has('solo:renamed'), true);
-  assert.equal(ctx.host.docs.has('solo:chat-a'), false);
-  assert.equal(ctx.host.calls.some((call) => call.type === 'remove' && call.key === 'solo:chat-a'), true);
+test('sửa tay không thể trích dẫn tin ẩn hoặc vùng ngoài sổ', async () => {
+  const { app } = setup();
+  app.setScope({ mode: 'replace', from: 31, to: 50 });
+  await app.generate();
+  for (const cite of ['#1', '#41–43', '#42', '#51']) {
+    assert.throws(() => app.setDraftManual('Edited ' + cite), { code: 'INVALID_CITATION' });
+  }
+  app.setDraftManual('Edited #31.');
+  await app.approve();
+  assert.equal(app.view().docAuthor, 'manual');
 });
 
-test('chat nhóm bị chặn vì thiếu ánh xạ người nói gốc', () => {
+test('chat nhóm bị chặn vì thiếu ánh xạ người nói gốc', async () => {
   const ctx = setup({ kind: 'group' });
-  assert.equal(ctx.app.view().buttons.preview.enabled, false);
+  assert.equal(ctx.app.view().buttons.generate.enabled, false);
   assert.match(ctx.app.view().notes.join('\n'), /Chat nhóm chưa hỗ trợ/);
-  assert.throws(() => ctx.app.previewSample(), { code: 'GROUP_UNSUPPORTED' });
+  await assert.rejects(ctx.app.generate(), { code: 'GROUP_UNSUPPORTED' });
   assert.deepEqual(ctx.host.calls, []);
 });
 
-test('profile api ngoài tuyến Chat Completion hoặc rỗng bị coi là chưa hỗ trợ', () => {
-  assert.equal(A.checkProfile('p-h', {
-    profiles: [{ id: 'p-h', name: 'H', api: 'horde' }], chatProfileId: 'p-c',
-  }).code, 'PROFILE_UNSUPPORTED');
-  assert.equal(A.checkProfile('p-e', {
-    profiles: [{ id: 'p-e', name: 'E', api: '' }], chatProfileId: 'p-c',
-  }).code, 'PROFILE_UNSUPPORTED');
-
-  const ctx = setup({
-    profiles: [
-      { id: 'p-chat', name: 'Chat', api: 'openai' },
-      { id: 'p-mem', name: 'Memory', api: 'horde' },
-    ],
-  });
-  ctx.app.setProfile('p-mem');
-  assert.equal(ctx.app.view().profileOk, false);
-  assert.match(ctx.app.view().profileText, /Chat Completion/);
+test('chỉ hỗ trợ Chat Completion, ưu tiên bản đồ API của ST', () => {
+  for (const api of ['horde', '', 'koboldcpp']) {
+    assert.equal(A.checkProfile('p', { profiles: [{ id: 'p', api }] }).code, 'PROFILE_UNSUPPORTED');
+  }
+  for (const api of ['oai', 'azure_openai', 'nanogpt', 'aimlapi', 'workers_ai']) {
+    assert.equal(A.checkProfile('p', { profiles: [{ id: 'p', api }] }).ok, true);
+  }
+  assert.equal(A.checkProfile('p', { profiles: [{ id: 'p', api: 'future', chatCompletion: true }] }).ok, true);
+  assert.equal(A.checkProfile('p', { profiles: [{ id: 'p', api: 'oai', chatCompletion: false }] }).ok, false);
 });
 
 test('khóa sổ theo avatar, không theo chỉ số mảng nhân vật', () => {
   const ctx = {
-    extensionSettings: {},
-    getCurrentChatId: () => 'same',
-    characterId: '0',
-    characters: [{ name: 'Miên', avatar: 'mien.png' }],
-    chat: [],
-    saveSettingsDebounced() {},
+    extensionSettings: {}, chatMetadata: {}, getCurrentChatId: () => 'same', characterId: '0',
+    characters: [{ name: 'Miên', avatar: 'mien.png' }], chat: [],
   };
   const bridge = entry.bridge(ctx);
-  const first = bridge.getChatMeta();
-  assert.equal(first.chatKey, 'solo:char:mien.png:same');
+  assert.equal(bridge.getChatMeta().chatKey, 'solo:char:mien.png:same');
   ctx.characterId = '1';
   ctx.characters.push({ name: 'Linh', avatar: 'linh.png' });
-  const second = bridge.getChatMeta();
-  assert.equal(second.chatKey, 'solo:char:linh.png:same');
-  assert.notEqual(first.chatKey, second.chatKey);
+  assert.equal(bridge.getChatMeta().chatKey, 'solo:char:linh.png:same');
 });
 
-test('sổ mẫu được ghi rõ là bản mẫu, không phải kết quả model', () => {
+test('sổ mẫu hoặc thiếu nguồn của bản thử không trở thành ký ức thật', async () => {
   const ctx = setup();
-  approveFirst(ctx, 1, 30);
-  assert.equal(ctx.app.view().docAuthor, 'sample');
-  assert.equal(ctx.app.view().isSample, true);
-  assert.match(ctx.app.view().statusText, /bản mẫu/);
-  assert.match(ctx.app.view().scopeLine, /Bản mẫu/);
-  assert.equal(ctx.app.view().notes.some((note) => note.includes('chưa xác nhận')), true);
+  await approveFirst(ctx);
+  const saved = ctx.app.state().doc;
+  for (const changes of [{ schema: 1 }, { author: 'sample' }, { sources: [] }]) {
+    ctx.host.docs.set('solo:chat-a', { ...saved, ...changes });
+    ctx.app.refresh();
+    assert.equal(ctx.app.view().hasDoc, false);
+    assert.equal(ctx.host.state.prompt, '');
+  }
+});
+
+test('giữ số phiên bản khi mở lại sổ từ lần thứ mười trở đi', async () => {
+  const ctx = setup();
+  await approveFirst(ctx);
+  ctx.host.docs.get('solo:chat-a').revision = '19';
+  ctx.app.refresh();
+  await ctx.app.generate();
+  assert.equal((await ctx.app.approve()).revision, '20');
+});
+
+test('swipe hoặc tạo lại tin cuối không được kể trước kết quả cũ', async () => {
+  const { host, app } = setup();
+  await app.generate();
+  await app.approve();
+  for (const type of ['swipe', 'regenerate']) {
+    app.beforeGeneration(type);
+    assert.equal(host.state.prompt, '');
+    app.beforeGeneration('normal');
+    assert.ok(host.state.prompt);
+  }
 });

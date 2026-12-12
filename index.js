@@ -1,11 +1,7 @@
 'use strict';
 
-// Bản thử extension SillyTavern: giao diện + điều phối trạng thái.
-// Không có đường gửi model, không đổi profile toàn cục, không chèn prompt,
-// không sửa tin nhắn. Mọi thứ nằm trong extensionSettings của chính extension.
 (function (root) {
-  const VERSION = '0.1.0-trial';
-  const ROUTE_LOCKED = 'Bản thử chưa chứng minh được tuyến gọi profile riêng; nút gọi model bị khóa.';
+  const VERSION = '1.0.0';
   const ERROR_TEXT = {
     BUSY: 'Đang có một bản xem trước; chờ hoàn tất rồi thử lại.',
     DRAFT_STALE: 'Nguồn đã đổi sau khi xem trước; tạo lại bản xem trước trước khi duyệt.',
@@ -14,15 +10,15 @@
     INVALID_RANGE: 'Khoảng không hợp lệ: cần số nguyên từ 1 và Từ ≤ Đến.',
     INVALID_MODE: 'Chế độ chọn vùng không hợp lệ.',
     NO_NEW_MESSAGES: 'Không có tin mới trong vùng đã chọn.',
-    REQUEST_TOO_LARGE: 'Gói tin dự kiến vượt 1 MiB; chọn vùng nhỏ hơn.',
+    REQUEST_TOO_LARGE: 'Chọn tối đa 512 tin mới, gói yêu cầu không quá 1 MiB.',
     MARKDOWN_TOO_LARGE: 'Sổ vượt 12.000 ký tự hoặc ước lượng 3.000 token.',
     INVALID_MARKDOWN: 'Nội dung sổ không hợp lệ hoặc rỗng.',
     NO_DRAFT: 'Chưa có bản nháp để duyệt.',
     NO_PLAN: 'Cần bản xem trước để giữ nguyên phạm vi.',
     NO_SOURCE: 'Chưa có nguồn hợp lệ cho chat này.',
-    SAVE_FAILED: 'Không lưu được vào settings của SillyTavern.',
-    INVALID_RESULT: 'Kết quả mẫu không đúng cấu trúc mong đợi.',
-    INVALID_CITATION: 'Kết quả mẫu dẫn chứng ngoài vùng đã chọn.',
+    SAVE_FAILED: 'Không lưu được sổ vào chat SillyTavern.',
+    INVALID_RESULT: 'AI trả về bản nháp thiếu hoặc sai cấu trúc. Thử chọn ít tin hơn.',
+    INVALID_CITATION: 'Bản nháp thiếu dẫn chứng mới hoặc dẫn tin ngoài phạm vi.',
     PROFILE_REQUIRED: 'Chưa chọn profile Memory.',
     PROFILE_MISSING: 'Profile đã chọn không còn trong danh sách.',
     PROFILE_SAME_AS_CHAT: 'Profile trùng profile của chat; chọn profile khác.',
@@ -30,7 +26,8 @@
     PROFILE_UNSUPPORTED: 'Profile không thuộc tuyến Chat Completion được hỗ trợ.',
     GROUP_UNSUPPORTED: 'Chat nhóm chưa hỗ trợ: thiếu ánh xạ người nói gốc.',
     EXTEND_DROPS_OLD: 'Bản bổ sung phải giữ nội dung sổ cũ.',
-    EXTEND_MERGE_UNSUPPORTED: 'Không ghép được sổ cũ với phần mới (sai ba mục).',
+    PROFILE_INCOMPLETE: 'Lưu lại profile với model, Secret và địa chỉ riêng nếu dùng Custom.',
+    REQUEST_FAILED: 'Không tạo được bản nháp. Kiểm tra profile Memory và giới hạn ngữ cảnh.',
   };
 
   function loadAdapter() {
@@ -44,432 +41,237 @@
   function createApp(host) {
     const A = loadAdapter();
     const listeners = new Set();
-    let epoch = 0;
-    let tokenSeq = 0;
     const state = {
-      meta: null,
-      scope: null,
-      profiles: [],
-      listError: null,
-      profileCheck: null,
-      profileId: '',
-      doc: null,
-      status: 'empty',
-      plan: null,
-      draft: null,
-      busy: null,
-      notice: null,
-      mode: 'replace',
-      from: null,
-      to: null,
-      exclusions: [],
+      meta: null, scope: null, profiles: [], profileCheck: null, profileId: '',
+      doc: null, status: 'empty', plan: null, draft: null, busy: null, notice: null,
+      mode: 'replace', from: null, to: null, exclusions: [],
     };
+    let epoch = 0;
+    let regenerating = false;
+
+    function view() { return A.viewModel(state); }
 
     function emit() {
       const vm = view();
-      for (const fn of listeners) {
-        try { fn(vm); } catch (err) { console.error('[roxie-memory] listener', err); }
-      }
+      for (const fn of listeners) fn(vm);
       return vm;
     }
 
-    function metaFrom(scope) {
-      const base = host.getChatMeta() || {};
-      const meta = {
-        chatKey: String(base.chatKey || ''),
-        kind: base.kind === 'group' ? 'group' : 'solo',
-        label: String(base.label || 'chưa rõ chat'),
-        persona: String(base.persona || ''),
-        character: String(base.character || ''),
-        voice: '',
-        exclusions: state.exclusions.slice(),
-      };
-      meta.characterKey = String(base.characterKey || '');
+    function readSource() {
+      const meta = { ...host.getChatMeta(), voice: '', exclusions: state.exclusions.slice() };
+      const scope = A.buildScope(A.readChatMessages(host.readChat()), meta);
       meta.fingerprint = A.scopeFingerprint(scope, meta);
-      return meta;
+      return { scope, meta };
     }
 
-    function rebuildScope() {
-      const messages = A.readChatMessages(host.readChat());
-      state.scope = A.buildScope(messages, { exclusions: state.exclusions });
-      state.meta = metaFrom(state.scope);
-      state.groupBlocked = state.meta.kind === 'group';
+    function syncPrompt() {
       state.status = A.docStatus(state.doc, state.scope, state.meta);
+      const safe = state.status === 'ready' && state.meta.chatKey && !state.groupBlocked && !state.busy?.saving &&
+        !(regenerating && state.doc.sources.at(-1).index === state.scope.total);
+      host.setPrompt(safe ? A.core().inject(state.doc.markdown, A.ranges(state.doc.sources)) : '');
     }
 
     function loadProfiles() {
+      let listError = false;
       try {
-        const list = host.getProfiles();
-        state.profiles = (Array.isArray(list) ? list : []).map((p) => ({
-          id: String(p.id || ''), name: String(p.name || ''), api: String(p.api || ''),
-        })).filter((p) => p.id);
-        state.listError = null;
-      } catch (err) {
+        state.profiles = host.getProfiles().map(({ id, name, api, chatCompletion, incomplete }) =>
+          ({ id, name, api, chatCompletion, incomplete })).filter(p => p.id);
+      } catch {
         state.profiles = [];
-        state.listError = err || new Error('PROFILE_LIST_UNAVAILABLE');
+        listError = true;
       }
       state.profileCheck = A.checkProfile(state.profileId, {
-        profiles: state.profiles,
-        listError: state.listError,
-        chatProfileId: typeof host.getChatProfileId === 'function' ? host.getChatProfileId() : null,
+        profiles: state.profiles, listError, chatProfileId: host.getChatProfileId(),
       });
     }
 
-    function loadDoc(meta) {
-      let doc = null;
-      try { doc = A.sanitizeDoc(host.loadDoc(meta.chatKey)); } catch (err) { doc = null; }
-      state.doc = doc;
-      state.exclusions = doc ? doc.exclusions.slice() : [];
+    function requireProfile() {
+      loadProfiles();
+      if (!state.profileCheck.ok) throw A.fail(state.profileCheck.code);
     }
 
-    function invalidateDraft() {
-      if (state.draft) state.draft.stale = true;
+    function invalidate() {
+      epoch++;
+      state.busy?.controller?.abort();
+      state.busy = null;
       state.plan = null;
+      if (state.draft) state.draft.stale = true;
     }
 
     function refresh() {
-      epoch++;
-      state.busy = null;
+      invalidate();
+      host.setPrompt('');
+      regenerating = false;
       state.draft = null;
-      state.plan = null;
       state.notice = null;
-      if (!state.profileId && typeof host.getProfileRef === 'function') {
-        try {
-          const saved = host.getProfileRef();
-          if (typeof saved === 'string') state.profileId = saved;
-        } catch (err) { /* tham chiếu hỏng không chặn tải chat */ }
+      state.from = state.to = null;
+      state.profileId = host.getProfileRef() || '';
+      const base = host.getChatMeta();
+      state.groupBlocked = base.kind === 'group';
+      state.doc = base.chatKey && !state.groupBlocked ? A.sanitizeDoc(host.loadDoc(base.chatKey)) : null;
+      state.exclusions = state.doc?.exclusions || [];
+      Object.assign(state, readSource());
+      // ST copies metadata into checkpoints, even when it truncates the messages.
+      if (state.doc && state.doc.owner !== (base.owner || base.chatKey) &&
+          A.docStatus(state.doc, state.scope, state.meta) === 'stale') {
+        state.doc = null;
+        state.exclusions = [];
+        Object.assign(state, readSource());
+        state.notice = 'Sổ gốc không khớp điểm rẽ. Hãy viết sổ từ các tin của nhánh này.';
       }
-      const messages = A.readChatMessages(host.readChat());
-      const base = host.getChatMeta() || {};
-      const meta = {
-        chatKey: String(base.chatKey || ''), kind: base.kind === 'group' ? 'group' : 'solo',
-        label: String(base.label || 'chưa rõ chat'), persona: String(base.persona || ''),
-        character: String(base.character || ''), voice: '', exclusions: [],
-      };
-      loadDoc(meta);
-      rebuildScope();
+      syncPrompt();
+      state.mode = ['ready', 'disabled'].includes(state.status) ? 'extend' : 'replace';
       loadProfiles();
       return emit();
-    }
-
-    function scopeOptions() {
-      return { mode: state.mode, from: state.from, to: state.to };
-    }
-
-    function priorSources() {
-      return state.mode === 'extend' && state.doc ? state.doc.sources : [];
-    }
-
-    function assertExtendBase(scope, meta) {
-      if (state.mode !== 'extend') return;
-      if (!state.doc) throw A.fail('STALE', 409);
-      const target = scope || state.scope;
-      const targetMeta = meta || state.meta;
-      const status = A.docStatus(state.doc, target, targetMeta);
-      if (status !== 'ready' && status !== 'disabled') throw A.fail('STALE', 409);
-      const rows = new Map(target.rows.map((row) => [row.index, row]));
-      for (const source of state.doc.sources) {
-        const row = rows.get(source.index);
-        if (!row || row.id !== source.id || row.hash !== source.hash || row.hidden) throw A.fail('STALE', 409);
-      }
-      if (state.doc.fingerprint !== targetMeta.fingerprint) throw A.fail('STALE', 409);
-    }
-
-    function buildPlan(scope) {
-      assertExtendBase(scope || state.scope, scope === undefined ? state.meta : undefined);
-      return A.planSelection(scope || state.scope, scopeOptions(), priorSources());
-    }
-
-    function sampleResult(plan, oldMarkdown) {
-      const indices = plan.selected.map((r) => r.index);
-      if (!indices.length) throw A.fail('NO_NEW_MESSAGES');
-      const at = (n) => indices[Math.min(n, indices.length - 1)];
-      const markdown = [
-        '## Giọng & quan hệ',
-        'Mẫu tin ' + at(0) + ': cách gọi thay đổi theo người có mặt (#' + at(0) + ').',
-        '## Diễn biến & bước ngoặt',
-        'Mẫu tin ' + at(Math.floor(indices.length / 2)) + ': một sự kiện có hệ quả, giữ đúng vai người nói (#'
-          + at(Math.floor(indices.length / 2)) + ').',
-        '## Còn mở',
-        'Mẫu tin ' + at(indices.length - 1) + ': một việc còn dở, chưa kết luận (#'
-          + at(indices.length - 1) + ').',
-      ].join('\n');
-      let full = markdown;
-      if (plan.mode === 'extend') {
-        full = A.composeExtend(oldMarkdown, markdown);
-        if (!full) throw A.fail('EXTEND_MERGE_UNSUPPORTED', 422);
-      }
-      const text = JSON.stringify({ indices, complete: true, markdown: full });
-      A.core().parseResult(text, plan.selected, plan.oldRanges);
-      return text;
-    }
-
-    function beginPreview() {
-      if (state.busy) throw A.fail('BUSY', 429);
-      if (!state.scope || !state.scope.total || !state.meta) throw A.fail('NO_SOURCE', 400);
-      const token = { id: ++tokenSeq, epoch, fingerprint: state.meta.fingerprint };
-      state.busy = token;
-      emit();
-      return token;
-    }
-
-    function finishPreview(token, text, source) {
-      if (!token || state.busy !== token || token.epoch !== epoch) throw A.fail('EPOCH_STALE', 409);
-      try {
-        const freshScope = A.buildScope(A.readChatMessages(host.readChat()), { exclusions: state.exclusions });
-        const freshMeta = metaFrom(freshScope);
-        if (freshMeta.fingerprint !== token.fingerprint) throw A.fail('DRAFT_STALE', 409);
-        state.scope = freshScope;
-        state.meta = freshMeta;
-        state.status = A.docStatus(state.doc, freshScope, freshMeta);
-        const plan = buildPlan(freshScope);
-        const markdown = A.core().parseResult(text, plan.selected, plan.oldRanges);
-        state.plan = plan;
-        state.draft = {
-          text: String(text), markdown, source: source === 'manual' ? 'manual' : 'sample',
-          stale: false, fingerprint: state.meta.fingerprint, mode: state.mode, from: state.from, to: state.to,
-        };
-      } finally {
-        if (state.busy === token) state.busy = null;
-      }
-      return emit();
-    }
-
-    function previewSample() {
-      if (state.groupBlocked) throw A.fail('GROUP_UNSUPPORTED', 400);
-      const token = beginPreview();
-      try {
-        loadProfiles();
-        const plan = buildPlan();
-        const text = sampleResult(plan, state.doc ? state.doc.markdown : '');
-        finishPreview(token, text, 'sample');
-        state.notice = 'Đã tạo bản xem trước từ dữ liệu mẫu (không gọi model).';
-        emit();
-        return { ok: true, plan };
-      } catch (err) {
-        if (state.busy === token) state.busy = null;
-        emit();
-        throw err;
-      }
-    }
-
-    function setDraftManual(text) {
-      if (state.groupBlocked) throw A.fail('GROUP_UNSUPPORTED', 400);
-      if (!state.plan) throw A.fail('NO_PLAN', 400);
-      if (state.busy) throw A.fail('BUSY', 429);
-      const markdown = A.core().validateMarkdown(String(text || ''), A.estimateTokens);
-      if (state.mode === 'extend' && state.doc && !A.keepsOldContent(markdown, state.doc.markdown)) {
-        throw A.fail('EXTEND_DROPS_OLD', 422);
-      }
-      state.draft = {
-        text: String(text), markdown, source: 'manual', stale: false,
-        fingerprint: state.meta.fingerprint, mode: state.mode, from: state.from, to: state.to,
-      };
-      state.notice = 'Bản sửa tay đã kiểm hình thức; không gọi model.';
-      return emit();
-    }
-
-    function approve() {
-      if (state.groupBlocked) throw A.fail('GROUP_UNSUPPORTED', 400);
-      if (state.busy) throw A.fail('BUSY', 429);
-      loadProfiles();
-      const draft = state.draft;
-      if (!draft) throw A.fail('NO_DRAFT', 400);
-      if (draft.stale) throw A.fail('DRAFT_STALE', 409);
-      const options = { mode: draft.mode, from: draft.from, to: draft.to };
-      const scope = A.buildScope(A.readChatMessages(host.readChat()), { exclusions: state.exclusions });
-      const meta = metaFrom(scope);
-      if (meta.fingerprint !== draft.fingerprint) {
-        draft.stale = true;
-        emit();
-        throw A.fail('DRAFT_STALE', 409);
-      }
-      if (options.mode === 'extend') {
-        state.meta = meta;
-        assertExtendBase(scope, meta);
-      }
-      if (options.mode === 'extend' && state.doc && !A.keepsOldContent(draft.markdown, state.doc.markdown)) {
-        throw A.fail('EXTEND_DROPS_OLD', 422);
-      }
-      const plan = A.planSelection(scope, options, options.mode === 'extend' && state.doc ? state.doc.sources : []);
-      const request = A.planRequest({
-        plan, meta, markdown: options.mode === 'extend' && state.doc ? state.doc.markdown : '',
-      });
-      if (request.bytes > A.LIMITS.sourceBytes) throw A.fail('REQUEST_TOO_LARGE', 413);
-      const doc = draft.source === 'manual'
-        ? A.applyManualText(state.doc || A.emptyDoc(), plan, draft.text, meta)
-        : A.applyResultText(state.doc || A.emptyDoc(), plan, draft.text, meta);
-      host.saveDoc(meta.chatKey, doc);
-      state.doc = doc;
-      state.exclusions = doc.exclusions.slice();
-      state.plan = null;
-      state.draft = null;
-      rebuildScope();
-      state.notice = 'Đã duyệt. SillyTavern chưa xác nhận lưu trên đĩa.';
-      emit();
-      return { ok: true, revision: doc.revision };
-    }
-
-    function setEnabled(enabled) {
-      const doc = state.doc;
-      if (!doc) throw A.fail('NO_DOC', 400);
-      const next = { ...doc, enabled: !!enabled };
-      host.saveDoc(state.meta.chatKey, next);
-      state.doc = next;
-      rebuildScope();
-      state.notice = enabled ? 'Đã bật lại sổ; nội dung giữ nguyên.' : 'Đã tắt sổ; nội dung và nguồn vẫn giữ, không đụng tin nhắn.';
-      emit();
-      return { ok: true, status: state.status };
-    }
-
-    function clear() {
-      if (!state.doc) return { ok: false, code: 'NO_DOC' };
-      const next = { ...A.emptyDoc(), revision: String(Number(state.doc.revision || 0) + 1) };
-      host.saveDoc(state.meta.chatKey, next);
-      state.doc = next;
-      state.exclusions = [];
-      state.plan = null;
-      state.draft = null;
-      rebuildScope();
-      state.notice = 'Đã xóa sổ của chat; tin nhắn không bị ảnh hưởng.';
-      emit();
-      return { ok: true, status: state.status };
     }
 
     function markSourcesChanged() {
-      epoch++;
-      state.busy = null;
-      invalidateDraft();
-      rebuildScope();
-      state.notice = 'Nguồn đã đổi; bản nháp (nếu có) cần xem trước lại.';
+      const fresh = readSource();
+      if (fresh.meta.chatKey !== state.meta?.chatKey || fresh.meta.owner !== state.meta?.owner) return refresh();
+      if (fresh.meta.fingerprint !== state.meta.fingerprint && !state.busy?.saving) {
+        invalidate();
+        state.notice = null;
+      }
+      Object.assign(state, fresh);
+      syncPrompt();
+      if (state.status === 'stale' && !state.draft) state.mode = 'replace';
       return emit();
+    }
+
+    function beforeGeneration(type) {
+      // /hide may change is_system without emitting a message event.
+      regenerating = type === 'swipe' || type === 'regenerate';
+      return markSourcesChanged();
     }
 
     function refreshProfiles() {
       loadProfiles();
+      if (!state.busy?.saving && !state.profileCheck.ok && (state.draft || state.busy)) invalidate();
       return emit();
-    }
-
-    // Chỉ gọi từ CHAT_RENAMED: cùng nhân vật/nhóm, chỉ tên chat đổi.
-    function chatRenamed() {
-      const previous = state.meta
-        ? { chatKey: state.meta.chatKey, kind: state.meta.kind, characterKey: state.meta.characterKey }
-        : null;
-      let oldDoc = null;
-      if (previous) {
-        try { oldDoc = A.sanitizeDoc(host.loadDoc(previous.chatKey)); } catch (err) { oldDoc = null; }
-      }
-      refresh();
-      if (!previous || !oldDoc || !state.meta) return { moved: false };
-      if (state.meta.chatKey === previous.chatKey || state.meta.kind !== previous.kind) return { moved: false };
-      if (!previous.characterKey || state.meta.characterKey !== previous.characterKey) return { moved: false };
-      if (state.doc) return { moved: false };
-      state.doc = A.sanitizeDoc(oldDoc);
-      state.exclusions = state.doc ? state.doc.exclusions.slice() : [];
-      rebuildScope();
-      // Khóa sổ đổi theo tên chat; nguồn không đổi nên buộc lại dấu vân tay mới.
-      state.doc.fingerprint = state.meta.fingerprint;
-      state.status = A.docStatus(state.doc, state.scope, state.meta);
-      host.saveDoc(state.meta.chatKey, state.doc);
-      if (typeof host.removeDoc === 'function') {
-        try { host.removeDoc(previous.chatKey); } catch (err) { /* giữ sổ cũ nếu không xóa được */ }
-      }
-      loadProfiles();
-      state.notice = 'Đã chuyển sổ theo tên chat mới.';
-      emit();
-      return { moved: true };
     }
 
     function setProfile(id) {
-      state.profileId = typeof id === 'string' ? id : '';
-      if (typeof host.saveProfileRef === 'function') {
-        try { host.saveProfileRef(state.profileId); } catch (err) { /* chỉ là tham chiếu */ }
+      if (state.profileId !== id) {
+        invalidate();
+        state.profileId = id || '';
+        host.saveProfileRef(state.profileId);
       }
-      loadProfiles();
+      return refreshProfiles();
+    }
+
+    function setScope({ mode, from, to }) {
+      if (state.busy) throw A.fail('BUSY');
+      const read = v => v === '' || v == null ? null : Number(v);
+      state.mode = mode === 'extend' ? 'extend' : 'replace';
+      state.from = read(from);
+      state.to = read(to);
+      state.plan = state.draft = state.notice = null;
       return emit();
     }
 
-    function setScope(next) {
-      const opts = next || {};
-      state.mode = opts.mode === 'extend' ? 'extend' : 'replace';
-      const read = (v) => (v === '' || v == null ? null : Number(v));
-      const from = read(opts.from);
-      const to = read(opts.to);
-      state.from = Number.isSafeInteger(from) && from > 0 ? from : null;
-      state.to = Number.isSafeInteger(to) && to > 0 ? to : null;
-      state.plan = null;
-      state.draft = null;
+    function verifySource(fingerprint) {
+      const fresh = readSource();
+      if (fresh.meta.fingerprint !== fingerprint || fresh.meta.owner !== state.meta.owner) {
+        markSourcesChanged();
+        throw A.fail('DRAFT_STALE');
+      }
+    }
+
+    async function generate() {
+      if (state.busy) throw A.fail('BUSY');
+      if (state.groupBlocked) throw A.fail('GROUP_UNSUPPORTED');
+      if (!state.meta?.chatKey || !state.scope?.total) throw A.fail('NO_SOURCE');
+      verifySource(state.meta.fingerprint);
+      requireProfile();
+      const extend = state.mode === 'extend';
+      if (extend && !['ready', 'disabled'].includes(state.status)) throw A.fail('STALE');
+      const plan = A.planSelection(state.scope, state, extend ? state.doc.sources : []);
+      const request = A.planRequest({ plan, meta: state.meta, markdown: extend ? state.doc.markdown : '' });
+      if (request.bytes > A.LIMITS.sourceBytes || plan.eventCount > 512) throw A.fail('REQUEST_TOO_LARGE');
+      const token = { epoch, controller: new AbortController() };
+      const { profileId } = state;
+      const { fingerprint } = state.meta;
+      state.busy = token;
+      state.notice = null;
       emit();
-      return view();
+      try {
+        const text = await host.request(profileId, request.messages, token.controller.signal);
+        if (token.epoch !== epoch || token !== state.busy) throw A.fail('EPOCH_STALE');
+        verifySource(fingerprint);
+        requireProfile();
+        const result = A.applyResultText(state.doc || A.emptyDoc(), plan, text, state.meta);
+        state.plan = plan;
+        state.draft = { markdown: result.markdown, source: 'model', profileId, fingerprint, stale: false };
+        state.notice = 'Kiểm tra bản nháp. Chỉ khi duyệt, sổ mới được dùng trong chat.';
+        return { ok: true, plan };
+      } finally {
+        if (state.busy === token) {
+          state.busy = null;
+          emit();
+        }
+      }
     }
 
-    function setExclusions(list) {
-      state.exclusions = (Array.isArray(list) ? list : []).map(Number).filter(Number.isSafeInteger);
-      rebuildScope();
-      state.plan = null;
-      state.draft = null;
+    function setDraftManual(text) {
+      if (state.busy) throw A.fail('BUSY');
+      if (!state.plan || !state.draft) throw A.fail('NO_PLAN');
+      const doc = A.applyManualText(state.doc || A.emptyDoc(), state.plan, text, state.meta);
+      state.draft = { ...state.draft, source: 'manual', markdown: doc.markdown };
+      state.notice = 'Đã sửa bản nháp. Duyệt để dùng trong chat.';
       return emit();
     }
 
-    // Không có đường gửi: trả lỗi khóa và tuyệt đối không chạm host.
-    function generate() {
-      return { ok: false, code: 'ROUTE_LOCKED', message: ROUTE_LOCKED };
+    async function save(doc, notice) {
+      if (state.busy) throw A.fail('BUSY');
+      verifySource(state.meta.fingerprint);
+      const token = { epoch, saving: true };
+      state.busy = token;
+      host.setPrompt('');
+      emit();
+      try {
+        await host.saveDoc(state.meta.chatKey, doc);
+        if (token.epoch !== epoch) throw A.fail('EPOCH_STALE');
+        refresh();
+        state.notice = notice;
+        return { ok: true, revision: doc?.revision, status: state.status };
+      } finally {
+        if (state.busy === token) {
+          state.busy = null;
+          markSourcesChanged();
+        } else emit();
+      }
     }
 
-    function view() {
-      return A.viewModel({
-        groupBlocked: !!state.groupBlocked,
-        meta: state.meta || {},
-        scope: state.scope,
-        profiles: state.profiles,
-        listError: state.listError,
-        profileCheck: state.profileCheck,
-        profileId: state.profileId,
-        doc: state.doc,
-        status: state.status,
-        plan: state.plan,
-        draft: state.draft,
-        busy: state.busy,
-        notice: state.notice,
-        mode: state.mode,
-        from: state.from,
-        to: state.to,
-      });
+    async function approve() {
+      if (state.busy) throw A.fail('BUSY');
+      const draft = state.draft;
+      if (!draft) throw A.fail('NO_DRAFT');
+      if (draft.stale || !state.plan || draft.profileId !== state.profileId) throw A.fail('DRAFT_STALE');
+      verifySource(draft.fingerprint);
+      requireProfile();
+      const doc = A.applyManualText(state.doc || A.emptyDoc(), state.plan, draft.markdown, state.meta);
+      doc.author = draft.source;
+      return save(doc, 'Đã duyệt. Sổ được đưa vào ngữ cảnh từ lượt tiếp theo.');
+    }
+
+    function setEnabled(enabled) {
+      if (!state.doc) throw A.fail('NO_DOC');
+      if (enabled && state.status === 'stale') throw A.fail('STALE');
+      return save({ ...state.doc, enabled }, enabled ? 'Đã bật lại sổ.' : 'Đã tắt sổ. Nội dung vẫn được giữ.');
     }
 
     function subscribe(fn) {
-      if (typeof fn !== 'function') return () => {};
       listeners.add(fn);
       fn(view());
       return () => listeners.delete(fn);
     }
 
     return {
-      version: VERSION,
-      routeLocked: true,
-      refresh,
-      view,
-      subscribe,
-      setProfile,
-      setScope,
-      setExclusions,
-      previewSample,
-      beginPreview,
-      finishPreview,
-      setDraftManual,
-      approve,
-      disable: () => setEnabled(false),
-      enable: () => setEnabled(true),
-      clear,
-      markSourcesChanged,
-      refreshProfiles,
-      chatRenamed,
-      generate,
-      state: () => JSON.parse(JSON.stringify({
-        profileId: state.profileId, status: state.status, mode: state.mode,
-        from: state.from, to: state.to, doc: state.doc, hasDraft: !!state.draft,
-        busy: !!state.busy, scopeTotal: state.scope ? state.scope.total : 0,
-      })),
+      version: VERSION, refresh, view, subscribe, setProfile, setScope, setDraftManual, approve,
+      disable: () => setEnabled(false), enable: () => setEnabled(true),
+      clear: () => save(null, 'Đã xóa sổ của chat này.'),
+      markSourcesChanged, beforeGeneration, refreshProfiles, generate,
+      state: () => ({ doc: A.sanitizeDoc(state.doc), status: state.status }),
     };
   }
 
@@ -564,8 +366,8 @@
       <svg class="rmx-book" viewBox="0 0 26 30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
         <path d="M5 2.5h17v23H5a3 3 0 0 0-3 3v-23a3 3 0 0 1 3-3Z"/><path d="M2 28h21M6 3v22M12 3v10l3-2 3 2V3"/>
       </svg>
-      <span class="rmx-heading"><span class="rmx-title">Sổ ký ức</span><span class="rmx-chat" id="rmx-chat"></span></span>
-      <span class="rmx-tag">Bản thử</span>
+      <span class="rmx-heading"><span class="rmx-title">IF-MemoryBook</span><span class="rmx-chat" id="rmx-chat"></span></span>
+      <span class="rmx-tag" id="rmx-tag"></span>
     </summary>
     <div class="rmx-body">
       <button class="rmx-tools" id="rmx-tools" type="button" aria-expanded="true" aria-controls="rmx-source">Nguồn &amp; profile <small id="rmx-brief"></small></button>
@@ -588,13 +390,13 @@
           <ul class="rmx-summary" id="rmx-summary"></ul>
           <p>Để trống cả hai ô để chọn toàn bộ. Số tin bắt đầu từ #1. Bổ sung chỉ đọc tin chưa có trong sổ.</p>
         </details>
-        <button type="button" class="rmx-primary" id="rmx-preview">Xem trước mẫu</button>
-        <p class="rmx-hint">Không gọi AI hoặc chèn vào chat.</p>
+        <button type="button" class="rmx-primary" id="rmx-generate">Tạo bản nháp bằng AI</button>
+        <p class="rmx-hint">Gửi tin đã chọn tới profile Memory. Khi bổ sung, AI nhận cả sổ cũ.</p>
       </div>
       <div class="rmx-reader" id="rmx-compare">
         <p class="rmx-status" id="rmx-statusLine" aria-live="polite"></p>
         <div class="rmx-error" id="rmx-error" role="alert" hidden></div>
-        <p class="rmx-empty" id="rmx-empty">Chọn phạm vi rồi xem trước để tạo bản nháp.</p>
+        <p class="rmx-empty" id="rmx-empty">Chọn profile riêng và phạm vi tin. Chỉ sổ đã duyệt mới được đưa vào chat.</p>
         <div class="rmx-tabs" id="rmx-tabs" role="group" aria-label="So sánh ký ức" hidden>
           <button type="button" id="rmx-savedTab" aria-controls="rmx-savedPane">Sổ hiện tại</button>
           <button type="button" id="rmx-draftTab" aria-controls="rmx-draftPane">Bản nháp</button>
@@ -625,7 +427,6 @@
         <button type="button" id="rmx-disable">Tắt sổ</button>
         <button type="button" id="rmx-enable">Bật lại</button>
         <button type="button" id="rmx-clear" class="rmx-danger">Xóa sổ…</button>
-        <button type="button" id="rmx-generate" disabled aria-disabled="true">Gọi AI (đã khóa)</button>
       </div>
     </details>`;
 
@@ -638,9 +439,11 @@
     const reader = bindReader($);
     const from = $('from'), to = $('to'), profile = $('profile');
     let pendingRange = false;
-    function run(fn) {
+    let displayedChat;
+    async function run(fn) {
       $('error').hidden = true;
-      try { fn(); } catch (err) {
+      try { await fn(); } catch (err) {
+        if (err.code === 'EPOCH_STALE') return;
         $('error').textContent = ERROR_TEXT[err.code] || err.message || 'Không thể cập nhật sổ.';
         $('error').hidden = false;
       }
@@ -657,6 +460,13 @@
       }
     }
     function render(vm) {
+      if (displayedChat !== vm.chatKey) {
+        displayedChat = vm.chatKey;
+        pendingRange = false;
+        $('error').hidden = true;
+        reader.finish();
+      }
+      $('tag').textContent = vm.status === 'ready' ? 'Đang dùng' : vm.status === 'disabled' ? 'Đã tắt' : '';
       $('chat').textContent = $('chat').title = vm.chatLine;
       $('statusLine').textContent = vm.scopeLine;
       if (profile.options.length !== vm.profileOptions.length + 1 || vm.profileOptions.some((p, i) =>
@@ -674,8 +484,11 @@
       $('selection').textContent = pendingRange ? 'Phạm vi chưa áp dụng' : vm.selection;
       lines($('summary'), 'li', vm.lines);
       lines($('notes'), 'p', vm.notes.filter(n => n !== vm.profileText));
-      $('preview').disabled = !vm.buttons.preview.enabled;
-      $('preview').title = vm.buttons.preview.reason;
+      for (const control of [from, to, profile, $('replace'), $('extend'), $('applyScope'), $('reload'), $('disable'), $('enable'), $('clear')]) {
+        control.disabled = vm.busy;
+      }
+      $('generate').disabled = !vm.buttons.generate.enabled;
+      $('generate').textContent = vm.busy ? 'Đang xử lý…' : vm.hasDraft ? 'Tạo lại bằng AI' : 'Tạo bản nháp bằng AI';
       $('generate').title = vm.buttons.generate.reason;
       $('approve').disabled = pendingRange || !vm.buttons.approve.enabled;
       $('approve').title = vm.buttons.approve.reason;
@@ -695,7 +508,10 @@
       reader.finish();
       app.setScope({ mode, from: from.value, to: to.value });
     }
-    profile.addEventListener('change', () => run(() => app.setProfile(profile.value)));
+    profile.addEventListener('change', () => run(() => {
+      if (discard()) app.setProfile(profile.value);
+      else render(app.view());
+    }));
     for (const input of [from, to]) input.addEventListener('input', () => {
       pendingRange = true;
       $('selection').textContent = 'Phạm vi chưa áp dụng';
@@ -706,11 +522,11 @@
       render(app.view());
     });
     $('applyScope').addEventListener('click', () => run(() => { if (discard()) applyScope(); }));
-    $('preview').addEventListener('click', () => run(() => {
+    $('generate').addEventListener('click', () => run(async () => {
       if (!discard()) return;
       if (pendingRange) applyScope();
       reader.finish();
-      app.previewSample();
+      await app.generate();
       reader.select('draft');
       $('compare').scrollIntoView({ block: 'nearest' });
     }));
@@ -721,7 +537,7 @@
     }));
     $('approve').addEventListener('click', () => run(() => {
       if (pendingRange || reader.dirty()) throw new Error('Áp dụng phạm vi và lưu bản sửa trước khi duyệt.');
-      app.approve();
+      return app.approve();
     }));
     $('reload').addEventListener('click', () => run(() => {
       if (discard()) { pendingRange = false; app.refresh(); }
@@ -729,143 +545,135 @@
     $('disable').addEventListener('click', () => run(() => app.disable()));
     $('enable').addEventListener('click', () => run(() => app.enable()));
     $('clear').addEventListener('click', () => run(() => {
-      if (root.confirm('Xóa sổ và bản nháp của chat này? Tin nhắn vẫn được giữ.')) app.clear();
+      if (root.confirm('Xóa sổ và bản nháp của chat này? Tin nhắn vẫn được giữ.')) return app.clear();
     }));
     const unsubscribe = app.subscribe(render);
     return () => { unsubscribe(); section.remove(); };
   }
 
+  // getContext() returns a snapshot; character, persona and metadata change between chats.
   function bridge(context) {
-    const c = context;
-    const settings = () => {
-      if (!c.extensionSettings.roxieMemoryTrial || typeof c.extensionSettings.roxieMemoryTrial !== 'object') {
-        c.extensionSettings.roxieMemoryTrial = { docs: {} };
-      }
-      const slot = c.extensionSettings.roxieMemoryTrial;
-      if (!slot.docs || typeof slot.docs !== 'object') slot.docs = {};
-      return slot;
-    };
+    const current = typeof context === 'function' ? context : () => context;
+    const A = loadAdapter();
+    function getChatMeta() {
+      const c = current();
+      const kind = c.groupId ? 'group' : 'solo';
+      const chatId = String(c.getCurrentChatId?.() ?? c.chatId ?? '');
+      const card = kind === 'solo' ? c.characters?.[c.characterId] : null;
+      const character = card?.name || (kind === 'group' ? 'Nhóm' : 'Chưa chọn nhân vật');
+      const characterKey = card?.avatar ? 'char:' + card.avatar : '';
+      const chatKey = characterKey && chatId && c.chatMetadata ? 'solo:' + characterKey + ':' + chatId : '';
+      return {
+        kind, chatKey, characterKey, character, persona: c.name1 || '',
+        owner: c.chatMetadata?.integrity || chatKey,
+        label: character + (chatId ? ' · ' + chatId : ''),
+      };
+    }
+
+    function getProfiles() {
+      const c = current();
+      const settings = c.extensionSettings;
+      const list = settings.connectionManager?.profiles;
+      if (settings.disabledExtensions?.includes('connection-manager') || !Array.isArray(list) ||
+          typeof c.ConnectionManagerRequestService?.sendRequest !== 'function') throw A.fail('PROFILE_LIST_UNAVAILABLE');
+      return list.map(p => {
+        const route = c.CONNECT_API_MAP?.[p.api];
+        const chatCompletion = p.mode === 'tc' ? false : c.CONNECT_API_MAP
+          ? route?.selected === 'openai' && !!route.source : undefined;
+        const custom = (route?.source || p.api) === 'custom';
+        // Do not let ST fall back to the active profile's key or custom endpoint.
+        const incomplete = !p.model || !p['secret-id'] || (custom && !p['api-url']?.trim());
+        return { id: p.id, name: p.name, api: p.api, chatCompletion, incomplete };
+      });
+    }
+
     return {
-      getChatMeta() {
-        const chatId = typeof c.getCurrentChatId === 'function' ? String(c.getCurrentChatId() || '') : '';
-        const kind = c.groupId ? 'group' : 'solo';
-        const selected = kind === 'solo' && Array.isArray(c.characters) ? c.characters[c.characterId] : null;
-        const character = kind === 'group'
-          ? String((Array.isArray(c.groups) ? c.groups.find((g) => g.id === c.groupId) : null)?.name || 'Nhóm')
-          : String(selected?.name || 'Nhân vật');
-        const avatar = selected && typeof selected.avatar === 'string' ? selected.avatar : '';
-        const characterKey = kind === 'group'
-          ? 'group:' + String(c.groupId || '')
-          : 'char:' + (avatar || character || 'unknown');
-        return {
-          chatKey: kind + ':' + characterKey + ':' + chatId,
-          kind,
-          characterKey,
-          chatId,
-          label: character + ' · ' + (chatId || 'chưa có tên chat'),
-          persona: typeof c.name1 === 'string' ? c.name1 : '',
-          character,
-        };
+      getChatMeta, getProfiles,
+      readChat: () => current().chat || [],
+      getChatProfileId: () => current().extensionSettings.connectionManager?.selectedProfile,
+      getProfileRef: () => current().extensionSettings.ifMemoryBook?.profileId || '',
+      saveProfileRef(id) {
+        const c = current();
+        c.extensionSettings.ifMemoryBook = { profileId: id };
+        c.saveSettingsDebounced();
       },
-      readChat() {
-        return Array.isArray(c.chat) ? c.chat : [];
-      },
-      getProfiles() {
-        const disabled = c.extensionSettings && c.extensionSettings.disabledExtensions;
-        if (Array.isArray(disabled) && disabled.includes('connection-manager')) {
-          throw Object.assign(new Error('CM_OFF'), { code: 'CM_OFF' });
+      async request(id, messages, signal) {
+        let result;
+        try {
+          result = await current().ConnectionManagerRequestService.sendRequest(id, messages, 5120,
+            { stream: false, signal, extractData: true, includePreset: false, includeInstruct: false });
+        } catch {
+          throw A.fail(signal.aborted ? 'EPOCH_STALE' : 'REQUEST_FAILED');
         }
-        const list = c.extensionSettings?.connectionManager?.profiles;
-        return (Array.isArray(list) ? list : []).map((p) => ({ id: p.id, name: p.name, api: p.api }));
-      },
-      getChatProfileId() {
-        const id = c.extensionSettings?.connectionManager?.selectedProfile;
-        return typeof id === 'string' && id ? id : null;
+        if (typeof result?.content !== 'string') throw A.fail('INVALID_RESULT');
+        return result.content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
       },
       loadDoc(key) {
-        return settings().docs[key] || null;
+        return key && key === getChatMeta().chatKey ? current().chatMetadata.ifMemoryBook : null;
       },
-      getProfileRef() {
-        const id = settings().profileId;
-        return typeof id === 'string' ? id : '';
-      },
-      saveProfileRef(id) {
-        settings().profileId = typeof id === 'string' ? id : '';
-        if (typeof c.saveSettingsDebounced === 'function') c.saveSettingsDebounced();
-      },
-      saveDoc(key, doc) {
-        settings().docs[key] = doc;
-        if (typeof c.saveSettingsDebounced === 'function') c.saveSettingsDebounced();
-      },
-      removeDoc(key) {
-        if (settings().docs[key] !== undefined) {
-          delete settings().docs[key];
-          if (typeof c.saveSettingsDebounced === 'function') c.saveSettingsDebounced();
+      async saveDoc(key, doc) {
+        const c = current();
+        const meta = getChatMeta();
+        if (!key || key !== meta.chatKey || !c.chatMetadata || typeof c.saveMetadata !== 'function') throw A.fail('SAVE_FAILED');
+        const metadata = c.chatMetadata;
+        const previous = metadata.ifMemoryBook;
+        if (doc) metadata.ifMemoryBook = { ...doc, owner: meta.owner };
+        else delete metadata.ifMemoryBook;
+        try {
+          await c.saveMetadata();
+        } catch {
+          if (previous === undefined) delete metadata.ifMemoryBook;
+          else metadata.ifMemoryBook = previous;
+          throw A.fail('SAVE_FAILED');
         }
       },
+      setPrompt(text) {
+        // ST 1.19.1: IN_PROMPT = 0, depth 0, no World Info scan, SYSTEM = 0.
+        current().setExtensionPrompt('if_memory_book', text, 0, 0, false, 0);
+      },
     };
+  }
+
+  function connect(context, app) {
+    const { eventSource, eventTypes } = context;
+    const subscriptions = [];
+    function on(names, fn) {
+      for (const name of names) {
+        const type = eventTypes[name];
+        if (type == null) continue;
+        eventSource.on(type, fn);
+        subscriptions.push([type, fn]);
+      }
+    }
+    on(['CHAT_CHANGED', 'CHAT_CREATED', 'GROUP_CHAT_CREATED', 'CHAT_RENAMED'], app.refresh);
+    on(['MESSAGE_EDITED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPE_DELETED',
+      'MESSAGE_SENT', 'MESSAGE_RECEIVED', 'CHARACTER_MESSAGE_RENDERED'], app.markSourcesChanged);
+    on(['GENERATION_AFTER_COMMANDS'], app.beforeGeneration);
+    on(['GENERATION_ENDED', 'GENERATION_STOPPED'], () => app.beforeGeneration());
+    on(['CONNECTION_PROFILE_CREATED', 'CONNECTION_PROFILE_UPDATED', 'CONNECTION_PROFILE_DELETED',
+      'CONNECTION_PROFILE_LOADED', 'APP_READY'], app.refreshProfiles);
+    return () => { for (const [type, fn] of subscriptions) eventSource.removeListener(type, fn); };
   }
 
   async function boot() {
-    if (typeof document === 'undefined') return;
-    try {
-      if (!root.RoxieMemoryCore) await import('./lib/core.js');
-      if (!root.RoxieMemoryAdapter) await import('./lib/adapter.js');
-    } catch (err) {
-      console.error('[roxie-memory] không nạp được lõi/adapter', err);
-      return;
-    }
-    let tries = 0;
-    let app = null;
-    let unmount = null;
-    const start = () => {
-      const c = root.SillyTavern && typeof root.SillyTavern.getContext === 'function' ? root.SillyTavern.getContext() : null;
-      const hostElement = c ? (document.getElementById('extensions_settings2') || document.getElementById('extensions_settings')) : null;
-      if (!c || !hostElement) {
-        if (++tries < 40) root.setTimeout(start, 250);
-        return;
-      }
-      if (app) return;
-      app = createApp(bridge(c));
-      unmount = mountPanel(hostElement, app);
-      const onChat = () => app.refresh();
-      const onMessages = () => app.markSourcesChanged();
-      const chatEvents = ['CHAT_CHANGED', 'CHAT_CREATED', 'GROUP_CHAT_CREATED'];
-      const messageEvents = ['MESSAGE_EDITED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_UPDATED',
-        'MESSAGE_SWIPE_DELETED', 'MESSAGE_SENT', 'MESSAGE_RECEIVED'];
-      const profileEvents = ['CONNECTION_PROFILE_CREATED', 'CONNECTION_PROFILE_UPDATED',
-        'CONNECTION_PROFILE_DELETED', 'CONNECTION_PROFILE_LOADED'];
-      if (c.eventSource && typeof c.eventSource.on === 'function' && c.eventTypes) {
-        for (const name of chatEvents) {
-          const type = c.eventTypes[name];
-          if (type != null) c.eventSource.on(type, onChat);
-        }
-        for (const name of messageEvents) {
-          const type = c.eventTypes[name];
-          if (type != null) c.eventSource.on(type, onMessages);
-        }
-        for (const name of profileEvents) {
-          const type = c.eventTypes[name];
-          if (type != null) c.eventSource.on(type, () => app.refreshProfiles());
-        }
-        const renamed = c.eventTypes.CHAT_RENAMED;
-        if (renamed != null) c.eventSource.on(renamed, () => app.chatRenamed());
-      }
-      app.refresh();
-      root.RoxieMemoryTrial = { createApp, version: VERSION, routeLocked: true, instance: app, mountPanel, unmount: () => unmount && unmount() };
-    };
+    await import('./lib/core.js');
+    await import('./lib/adapter.js');
+    const current = () => root.SillyTavern.getContext();
+    const target = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+    if (!target || target.querySelector('.rmx-panel')) return;
+    const host = bridge(current);
+    const app = createApp(host);
+    app.refresh();
+    const unmount = mountPanel(target, app);
+    const disconnect = connect(current(), app);
+    return () => { disconnect(); unmount(); host.setPrompt(''); };
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { createApp, mountPanel, bridge, connect, version: VERSION };
+  } else if (typeof document !== 'undefined') {
+    const start = () => boot().catch(() => console.error('[IF-MemoryBook] Không thể tải extension.'));
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
     else start();
-  }
-
-  const api = { createApp, mountPanel, bridge, version: VERSION, routeLocked: true, ROUTE_LOCKED };
-  if (typeof module !== 'undefined' && module.exports) {
-    try { api.adapter = require('./lib/adapter.js'); } catch (err) { /* browser */ }
-    module.exports = api;
-  }
-  root.RoxieMemoryTrial = api;
-
-  if (typeof document !== 'undefined') {
-    boot().catch((err) => console.error('[roxie-memory] khởi động lỗi', err));
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this);

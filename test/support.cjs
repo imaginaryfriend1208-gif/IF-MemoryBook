@@ -44,8 +44,17 @@ function makeHost(options) {
   };
   const calls = [];
   const docs = new Map();
+  const requests = [];
   return {
-    calls,
+    calls, requests,
+    setPrompt(text) { state.prompt = text; },
+    async request(profileId, messages) {
+      requests.push({ profileId, messages });
+      const { events, oldRanges } = JSON.parse(messages[1].content);
+      const indices = events.map(row => row.index);
+      const old = oldRanges.length ? ' Previous agreement (#' + oldRanges[0][0] + ').' : '';
+      return JSON.stringify({ indices, markdown: sampleMarkdown(indices[0]) + old, complete: true });
+    },
     docs,
     state,
     getChatMeta() {
@@ -70,7 +79,8 @@ function makeHost(options) {
     saveDoc(key, doc) {
       if (state.failSave) throw Object.assign(new Error('SAVE_FAILED'), { code: 'SAVE_FAILED' });
       calls.push({ type: 'save', key, doc: JSON.parse(JSON.stringify(doc)) });
-      docs.set(key, JSON.parse(JSON.stringify(doc)));
+      if (doc) docs.set(key, JSON.parse(JSON.stringify(doc)));
+      else docs.delete(key);
     },
     setChat(id) { state.chat = id; },
     removeDoc(key) {

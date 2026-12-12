@@ -17,10 +17,10 @@ function metaFor(scope, extra) {
   return meta;
 }
 
-test('lõi nguyên trạng: đủ 8 hàm và chọn vùng đúng số gốc, bỏ system, giữ lỗ', () => {
+test('lõi: đủ hàm và chọn vùng đúng số gốc, bỏ system, giữ lỗ', () => {
   const core = A.core();
   assert.deepEqual(Object.keys(core).sort(),
-    ['buildMessages', 'inject', 'manuallyHidden', 'parseResult', 'pathOf', 'select', 'validateMarkdown', 'windows']);
+    ['buildMessages', 'checkCitations', 'inject', 'manuallyHidden', 'parseResult', 'pathOf', 'select', 'validateMarkdown', 'windows']);
 
   const scope = scopeOf(makeMessages());
   assert.equal(scope.total, 61);
@@ -75,8 +75,7 @@ test('gói tin đã dựng là bất hoạt: không gửi, escape < > {{ và gi�
   const meta = metaFor(scope);
   const req = A.planRequest({ plan, meta });
 
-  assert.equal(req.provider, 'LOCKED');
-  assert.equal(req.outbound, false);
+  assert.equal(req.messages.length, 2);
   assert.equal(typeof req.messages[0].content, 'string');
   assert.equal(req.messages[0].role, 'system');
 
@@ -111,14 +110,14 @@ test('bộ lọc profile: thiếu, lạ, trùng chat, danh sách lỗi và khôn
   assert.equal(JSON.stringify(ok).includes('S2'), false);
 });
 
-test('duyệt kết quả mẫu, tắt/bật giữ nội dung, nguồn đổi thành cũ, sanitize bỏ trường lạ', () => {
+test('duyệt kết quả AI, tắt/bật giữ nội dung, nguồn đổi thành cũ, sanitize bỏ trường lạ', () => {
   const scope = scopeOf(makeMessages());
   const meta = metaFor(scope);
   const plan = A.planSelection(scope, { mode: 'replace', from: 1, to: 30 }, []);
   const text = JSON.stringify({ indices: plan.selected.map((r) => r.index), complete: true, markdown: sampleMarkdown(1) });
   const doc = A.applyResultText(A.emptyDoc(), plan, text, meta);
   assert.equal(doc.enabled, true);
-  assert.equal(doc.author, 'sample');
+  assert.equal(doc.author, 'model');
   assert.equal(doc.sources.length, 30);
   assert.equal(A.docStatus(doc, scope, meta), 'ready');
 

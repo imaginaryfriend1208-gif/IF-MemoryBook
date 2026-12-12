@@ -30,14 +30,14 @@ test('mọi tệp là UTF-8 không BOM, không gradient, không emoji, không t�
   }
 });
 
-test('không có đường gửi model, không đổi profile toàn cục, không chèn prompt hay sửa chat', () => {
+test('chỉ gọi qua ST, không đổi profile toàn cục hoặc sửa tin chat', () => {
   const forbidden = [
-    'setExtensionPrompt', 'sendRequest', 'generateRaw', 'generateQuietPrompt',
-    'applyConnectionProfile', 'saveChat(', 'saveMetadata', 'secret-id', 'secret_id',
-    'api-url', 'api_url', 'selectedProfile =', 'ConnectionManagerRequestService',
+    'generateRaw', 'generateQuietPrompt', 'ROUTE_LOCKED', 'previewSample',
+    'applyConnectionProfile', 'saveChat(', 'secret_id',
+    'api_url', 'selectedProfile =',
     'is_hidden_from_prompt', 'hidden_by',
   ];
-  const mutations = [/chat\s*\[[^\]]*\]\s*=/, /chat\s*\.\s*(?:push|splice|pop|shift|unshift|sort|reverse)\s*\(/];
+  const mutations = [/\bchat\s*\[[^\]]*\]\s*=(?!=)/, /\bchat\s*\.\s*(?:push|splice|pop|shift|unshift|sort|reverse)\s*\(/];
   for (const relative of ['index.js', 'lib/adapter.js']) {
     const { text } = readText(relative);
     for (const token of forbidden) assert.equal(text.includes(token), false, relative + ': ' + token);
@@ -63,6 +63,8 @@ test('manifest đúng trường bắt buộc, không phụ thuộc cứng và kh
   const manifest = JSON.parse(readText('manifest.json').text);
   assert.equal(typeof manifest.display_name, 'string');
   assert.equal(typeof manifest.author, 'string');
+  assert.equal(manifest.display_name, 'IF-MemoryBook');
+  assert.equal(manifest.version, require('../index.js').version);
   assert.equal(manifest.js, 'index.js');
   assert.equal(manifest.css, 'panel.css');
   assert.equal(manifest.minimum_client_version, '1.19.1');
@@ -101,9 +103,9 @@ test('trình duyệt không có require vẫn dựng được gói ký ức bằ
   assert.match(core.inject('Note #1', [[1, 1]]), /chat language/);
 });
 
-test('lõi sao chép giữ đúng tám hàm và nạp được bằng require', () => {
+test('lõi có kiểm tra dẫn chứng và nạp được bằng require', () => {
   const core = require('../lib/core.js');
   assert.deepEqual(Object.keys(core).sort(),
-    ['buildMessages', 'inject', 'manuallyHidden', 'parseResult', 'pathOf', 'select', 'validateMarkdown', 'windows']);
+    ['buildMessages', 'checkCitations', 'inject', 'manuallyHidden', 'parseResult', 'pathOf', 'select', 'validateMarkdown', 'windows']);
   assert.equal(typeof require('../index.js').createApp, 'function');
 });
