@@ -44,6 +44,7 @@
     const state = {
       meta: null, scope: null, profiles: [], profileCheck: null, profileId: '',
       doc: null, status: 'empty', plan: null, draft: null, busy: null, notice: null,
+      diagnostic: null,
       mode: 'replace', from: null, to: null, exclusions: [],
     };
     let epoch = 0;
@@ -104,6 +105,7 @@
       regenerating = false;
       state.draft = null;
       state.notice = null;
+      state.diagnostic = null;
       state.from = state.to = null;
       state.profileId = host.getProfileRef() || '';
       const base = host.getChatMeta();
@@ -194,13 +196,22 @@
       const { fingerprint } = state.meta;
       state.busy = token;
       state.notice = null;
+      state.diagnostic = null;
       emit();
       try {
         const text = await host.request(profileId, request.messages, token.controller.signal);
         if (token.epoch !== epoch || token !== state.busy) throw A.fail('EPOCH_STALE');
         verifySource(fingerprint);
         requireProfile();
-        const result = A.applyResultText(state.doc || A.emptyDoc(), plan, text, state.meta);
+        let result;
+        try {
+          result = A.applyResultText(state.doc || A.emptyDoc(), plan, text, state.meta);
+        } catch (err) {
+          // Keep the raw reply so the panel can show what actually came back.
+          state.diagnostic = A.describeReply(text, err.code, plan);
+          throw err;
+        }
+        state.diagnostic = null;
         state.plan = plan;
         state.draft = { markdown: result.markdown, source: 'model', profileId, fingerprint, stale: false };
         state.notice = 'Kiểm tra bản nháp. Chỉ khi duyệt, sổ mới được dùng trong chat.';
@@ -397,6 +408,10 @@
       <div class="rmx-reader" id="rmx-compare">
         <p class="rmx-status" id="rmx-statusLine" aria-live="polite"></p>
         <div class="rmx-error" id="rmx-error" role="alert" hidden></div>
+        <details class="rmx-info rmx-diag" id="rmx-diag" hidden><summary>Chi tiết phản hồi AI</summary>
+          <ul class="rmx-summary" id="rmx-diagLines"></ul>
+          <p class="rmx-diagHead" id="rmx-diagHead"></p>
+        </details>
         <p class="rmx-empty" id="rmx-empty">Chọn profile riêng và phạm vi tin. Chỉ sổ đã duyệt mới được đưa vào chat.</p>
         <div class="rmx-tabs" id="rmx-tabs" role="group" aria-label="So sánh ký ức" hidden>
           <button type="button" id="rmx-savedTab" aria-controls="rmx-savedPane">Sổ hiện tại</button>
@@ -485,6 +500,11 @@
       $('selection').textContent = pendingRange ? 'Phạm vi chưa áp dụng' : vm.selection;
       lines($('summary'), 'li', vm.lines);
       lines($('notes'), 'p', vm.notes.filter(n => n !== vm.profileText));
+      $('diag').hidden = !vm.diagnostic;
+      if (vm.diagnostic) {
+        lines($('diagLines'), 'li', vm.diagnostic.lines);
+        $('diagHead').textContent = vm.diagnostic.head + (vm.diagnostic.tail ? ' … ' + vm.diagnostic.tail : '');
+      }
       for (const control of [from, to, profile, $('replace'), $('extend'), $('applyScope'), $('reload'), $('disable'), $('enable'), $('clear')]) {
         control.disabled = vm.busy;
       }

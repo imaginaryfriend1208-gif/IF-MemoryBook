@@ -110,6 +110,9 @@
 .rmx-panel .rmx-notes:empty { display: none; }
 .rmx-panel .rmx-notes p + p { margin-top: 3px; }
 .rmx-panel .rmx-error { color: var(--rmx-danger); font-size: 12.5px; }
+.rmx-panel .rmx-diag { border-left: 2px solid var(--rmx-gold); padding-left: 8px; }
+.rmx-panel .rmx-diag summary { color: var(--rmx-gold); font-size: 12px; }
+.rmx-panel .rmx-diagHead { margin-top: 4px; padding: 6px; border-radius: 4px; background: var(--rmx-wash); font-family: ui-monospace, monospace; font-size: 11.5px; line-height: 1.45; color: var(--rmx-muted); word-break: break-all; }
 .rmx-panel .rmx-more { border-top: 1px solid var(--rmx-line); padding: 0 10px; }
 .rmx-panel .rmx-more[open] { padding-bottom: 10px; }
 .rmx-panel .rmx-more .rmx-actions { margin-top: 6px; }
@@ -202,6 +205,10 @@
       <div class="rmx-reader" id="compare">
         <p class="rmx-status" id="statusLine" aria-live="polite"></p>
         <div class="rmx-error" id="error" role="alert" hidden></div>
+        <details class="rmx-info rmx-diag" id="diag" hidden><summary>Chi tiết phản hồi AI</summary>
+          <ul class="rmx-summary" id="diagLines"></ul>
+          <p class="rmx-diagHead" id="diagHead"></p>
+        </details>
         <p class="rmx-empty" id="empty">Chọn phạm vi rồi xem trước để tạo bản nháp.</p>
         <div class="rmx-tabs" id="tabs" role="group" aria-label="So sánh ký ức" hidden>
           <button type="button" id="savedTab" aria-controls="savedPane">Sổ hiện tại</button>

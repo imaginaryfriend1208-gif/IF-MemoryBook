@@ -145,6 +145,38 @@ test('ST: chỉ nhận JSON hoàn chỉnh, không để lỗi nhà cung cấp l�
   assert.equal(f.saves.length, 0);
 });
 
+test('ST: giữ lại phản hồi hỏng để chỉ đúng chỗ cắt, và xoá khi thử lại', async () => {
+  const f = fixture();
+  const service = f.ctx.ConnectionManagerRequestService;
+  const indices = [0, 2, 3, 4];
+  const truncated = '{"indices":[0,2,3,4],"markdown":"## Giọng & quan hệ\\nA part';
+  service.sendRequest = async () => ({ content: truncated });
+  await assert.rejects(f.app.generate(), { code: 'INVALID_RESULT' });
+  const diag = f.app.view().diagnostic;
+  assert.equal(diag.code, 'INVALID_RESULT');
+  assert.equal(diag.shape, 'JSON hỏng giữa chừng');
+  assert.equal(diag.truncated, true);
+  assert.equal(diag.chars, truncated.length);
+  assert.equal(diag.expected, indices.length);
+  assert.match(diag.head, /^\{"indices"/);
+  assert.equal(diag.lines.some(l => /thiếu "complete": true/.test(l)), true);
+
+  service.sendRequest = async () => ({ content: JSON.stringify({ indices, markdown: sampleMarkdown(0), complete: true }) });
+  await f.app.generate();
+  assert.equal(f.app.view().diagnostic, null);
+  assert.equal(f.app.view().hasDraft, true);
+});
+
+test('ST: báo rõ khi model trả lời bằng lời thay vì JSON', async () => {
+  const f = fixture();
+  f.ctx.ConnectionManagerRequestService.sendRequest = async () => ({ content: 'I cannot help with that.' });
+  await assert.rejects(f.app.generate(), { code: 'INVALID_RESULT' });
+  const diag = f.app.view().diagnostic;
+  assert.equal(diag.shape, 'không phải JSON');
+  assert.equal(diag.indices, null);
+  assert.match(diag.head, /cannot help/);
+});
+
 test('ST: không dùng lại prompt trong lúc tắt sổ, khôi phục sổ khi lưu thất bại', async () => {
   const f = fixture();
   await f.app.generate();
