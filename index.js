@@ -7,17 +7,17 @@
     DRAFT_STALE: 'Nguồn đã đổi sau khi xem trước; tạo lại bản xem trước trước khi duyệt.',
     EPOCH_STALE: 'Kết quả đến sau khi đổi chat hoặc nguồn; đã bỏ, không lưu.',
     STALE: 'Sổ hoặc nguồn không còn khớp; tải lại chat rồi xem trước lại.',
-    INVALID_RANGE: 'Khoảng không hợp lệ: cần số nguyên từ 1 và Từ ≤ Đến.',
+    INVALID_RANGE: 'Khoảng không hợp lệ: số tin bắt đầu từ 0, cần Từ ≤ Đến và không vượt số tin trong chat.',
     INVALID_MODE: 'Chế độ chọn vùng không hợp lệ.',
     NO_NEW_MESSAGES: 'Không có tin mới trong vùng đã chọn.',
-    REQUEST_TOO_LARGE: 'Chọn tối đa 512 tin mới, gói yêu cầu không quá 1 MiB.',
+    REQUEST_TOO_LARGE: 'Vùng chọn quá lớn cho một lượt. Chia thành đoạn khoảng 100–200 tin rồi bổ sung dần.',
     MARKDOWN_TOO_LARGE: 'Sổ vượt 12.000 ký tự hoặc ước lượng 3.000 token.',
     INVALID_MARKDOWN: 'Nội dung sổ không hợp lệ hoặc rỗng.',
     NO_DRAFT: 'Chưa có bản nháp để duyệt.',
     NO_PLAN: 'Cần bản xem trước để giữ nguyên phạm vi.',
     NO_SOURCE: 'Chưa có nguồn hợp lệ cho chat này.',
     SAVE_FAILED: 'Không lưu được sổ vào chat SillyTavern.',
-    INVALID_RESULT: 'AI trả về bản nháp thiếu hoặc sai cấu trúc. Thử chọn ít tin hơn.',
+    INVALID_RESULT: 'AI trả về JSON thiếu hoặc hỏng — thường do bị cắt vì vùng chọn quá dài. Chọn ít tin hơn rồi thử lại.',
     INVALID_CITATION: 'Bản nháp thiếu dẫn chứng mới hoặc dẫn tin ngoài phạm vi.',
     PROFILE_REQUIRED: 'Chưa chọn profile Memory.',
     PROFILE_MISSING: 'Profile đã chọn không còn trong danh sách.',
@@ -27,7 +27,7 @@
     GROUP_UNSUPPORTED: 'Chat nhóm chưa hỗ trợ: thiếu ánh xạ người nói gốc.',
     EXTEND_DROPS_OLD: 'Bản bổ sung phải giữ nội dung sổ cũ.',
     PROFILE_INCOMPLETE: 'Lưu lại profile với model, Secret và địa chỉ riêng nếu dùng Custom.',
-    REQUEST_FAILED: 'Không tạo được bản nháp. Kiểm tra profile Memory và giới hạn ngữ cảnh.',
+    REQUEST_FAILED: 'Không tạo được bản nháp. Kiểm tra profile Memory, khóa API và giới hạn ngữ cảnh của model.',
   };
 
   function loadAdapter() {
@@ -67,7 +67,7 @@
     function syncPrompt() {
       state.status = A.docStatus(state.doc, state.scope, state.meta);
       const safe = state.status === 'ready' && state.meta.chatKey && !state.groupBlocked && !state.busy?.saving &&
-        !(regenerating && state.doc.sources.at(-1).index === state.scope.total);
+        !(regenerating && state.doc.sources.at(-1).index === state.scope.total - 1);
       host.setPrompt(safe ? A.core().inject(state.doc.markdown, A.ranges(state.doc.sources)) : '');
     }
 
@@ -188,6 +188,7 @@
       const plan = A.planSelection(state.scope, state, extend ? state.doc.sources : []);
       const request = A.planRequest({ plan, meta: state.meta, markdown: extend ? state.doc.markdown : '' });
       if (request.bytes > A.LIMITS.sourceBytes || plan.eventCount > 512) throw A.fail('REQUEST_TOO_LARGE');
+      if (request.estimatedTokens > A.LIMITS.requestTokens) throw A.fail('REQUEST_TOO_LARGE');
       const token = { epoch, controller: new AbortController() };
       const { profileId } = state;
       const { fingerprint } = state.meta;
@@ -382,13 +383,13 @@
           <label class="rmx-mode"><input type="radio" name="rmx-mode" value="extend" id="rmx-extend"><span>Bổ sung</span></label>
         </div>
         <div class="rmx-range">
-          <label class="rmx-field">Từ tin<input type="number" id="rmx-from" inputmode="numeric" min="1" step="1" placeholder="Đầu"></label>
-          <label class="rmx-field">Đến tin<input type="number" id="rmx-to" inputmode="numeric" min="1" step="1" placeholder="Cuối"></label>
+          <label class="rmx-field">Từ tin<input type="number" id="rmx-from" inputmode="numeric" min="0" step="1" placeholder="0"></label>
+          <label class="rmx-field">Đến tin<input type="number" id="rmx-to" inputmode="numeric" min="0" step="1" placeholder="Cuối"></label>
           <button type="button" id="rmx-applyScope">Áp dụng</button>
         </div>
         <details class="rmx-info"><summary id="rmx-selection" aria-live="polite">Chi tiết nguồn</summary>
           <ul class="rmx-summary" id="rmx-summary"></ul>
-          <p>Để trống cả hai ô để chọn toàn bộ. Số tin bắt đầu từ #1. Bổ sung chỉ đọc tin chưa có trong sổ.</p>
+          <p>Để trống cả hai ô để chọn toàn bộ. Số tin bắt đầu từ #0, đúng như số thứ tự trong chat. Bổ sung chỉ đọc tin chưa có trong sổ.</p>
         </details>
         <button type="button" class="rmx-primary" id="rmx-generate">Tạo bản nháp bằng AI</button>
         <p class="rmx-hint">Gửi tin đã chọn tới profile Memory. Khi bổ sung, AI nhận cả sổ cũ.</p>
@@ -421,7 +422,7 @@
       </div>
     </div>
     <details class="rmx-more"><summary>Quản lý sổ</summary>
-      <p class="rmx-status">Tối đa 12.000 ký tự và khoảng 3.000 token. Tắt sổ vẫn giữ nội dung.</p>
+      <p class="rmx-status">Mỗi lượt khoảng 120k token. Sổ tối đa 12.000 ký tự, khoảng 3.000 token. Tắt sổ vẫn giữ nội dung.</p>
       <div class="rmx-actions">
         <button type="button" id="rmx-reload">Tải lại chat</button>
         <button type="button" id="rmx-disable">Tắt sổ</button>
@@ -499,8 +500,9 @@
     }
     function applyScope() {
       if (from.validity.badInput || to.validity.badInput || !from.validity.valid || !to.validity.valid ||
-          (!from.value !== !to.value) || Number(from.value) > Number(to.value) || Number(to.value) > app.view().total) {
-        throw new Error('Nhập đủ hai số tin theo thứ tự trong chat, hoặc để trống cả hai.');
+          (!from.value !== !to.value) || Number(from.value) > Number(to.value) ||
+          Number(from.value) < 0 || Number(to.value) >= app.view().total) {
+        throw new Error('Nhập đủ hai số tin theo thứ tự (số tin bắt đầu từ 0), hoặc để trống cả hai.');
       }
       const mode = $('extend').checked ? 'extend' : 'replace';
       if (mode === 'extend' && !app.view().hasDoc) throw new Error('Duyệt sổ đầu tiên trước khi bổ sung.');
@@ -600,7 +602,9 @@
       async request(id, messages, signal) {
         let result;
         try {
-          result = await current().ConnectionManagerRequestService.sendRequest(id, messages, 5120,
+          // The note alone may reach 3000 tokens, so the reply budget needs
+          // headroom or the JSON is cut mid-string and cannot be parsed.
+          result = await current().ConnectionManagerRequestService.sendRequest(id, messages, 4096,
             { stream: false, signal, extractData: true, includePreset: false, includeInstruct: false });
         } catch {
           throw A.fail(signal.aborted ? 'EPOCH_STALE' : 'REQUEST_FAILED');
@@ -656,6 +660,8 @@
   }
 
   async function boot() {
+    // prompt.js first: core.js reads it on load.
+    await import('./prompt.js');
     await import('./lib/core.js');
     await import('./lib/adapter.js');
     const current = () => root.SillyTavern.getContext();

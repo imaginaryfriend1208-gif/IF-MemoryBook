@@ -122,10 +122,10 @@ function fire(element, type) {
 
 function summaryText() { return byId.summary.textContent; }
 
-test('trang xem trước: số liệu mặc định khớp lõi (29 tin, bỏ #42, còn 31)', () => {
+test('trang xem trước: số liệu mặc định khớp lõi (29 tin, bỏ #41, còn 31)', () => {
   const text = summaryText();
   assert.match(text, /Tổng 61 tin · bỏ 1 tin/);
-  assert.match(text, /Chọn 29 tin · #31–41, #43–60 · còn 31 tin ngoài vùng/);
+  assert.match(text, /Chọn 29 tin · #30–40, #42–59 · còn 31 tin ngoài vùng/);
   assert.match(byId.statusLine.textContent, /Chưa có sổ/);
   assert.equal(byId.generate.disabled, true);
 });
@@ -172,11 +172,11 @@ test('trang xem trước: khoảng ngược bị từ chối, bổ sung chỉ th
   byId.applyScope.click();
   assert.match(byId.error.textContent, /Từ phải nhỏ hơn hoặc bằng Đến/);
 
-  // Sau lần duyệt trước đó, sổ đang phủ #31–41 và #43–60.
+  // Sau lần duyệt trước đó, sổ đang phủ #30–40 và #42–59.
   radioExtend.checked = true;
   radioReplace.checked = false;
-  byId.from.value = '1';
-  byId.to.value = '30';
+  byId.from.value = '0';
+  byId.to.value = '29';
   byId.applyScope.click();
   assert.match(summaryText(), /Chọn 30 tin/);
   byId.preview.click();

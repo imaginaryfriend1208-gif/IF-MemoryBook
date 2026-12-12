@@ -24,29 +24,29 @@ test('lõi: đủ hàm và chọn vùng đúng số gốc, bỏ system, giữ l�
 
   const scope = scopeOf(makeMessages());
   assert.equal(scope.total, 61);
-  assert.deepEqual(scope.hidden.map((h) => h.index), [42]);
+  assert.deepEqual(scope.hidden.map((h) => h.index), [41]);
   assert.equal(scope.pendingUser, null);
 
-  const plan = A.planSelection(scope, { mode: 'replace', from: 31, to: 60 }, []);
+  const plan = A.planSelection(scope, { mode: 'replace', from: 30, to: 59 }, []);
   assert.equal(plan.eventCount, 29);
-  assert.deepEqual(plan.selectedRanges, [[31, 41], [43, 60]]);
+  assert.deepEqual(plan.selectedRanges, [[30, 40], [42, 59]]);
   assert.equal(plan.remaining, 31);
-  assert.deepEqual(plan.skipped, [{ index: 42, reason: 'system' }]);
-  assert.ok(!plan.selected.some((row) => row.index === 42));
+  assert.deepEqual(plan.skipped, [{ index: 41, reason: 'system' }]);
+  assert.ok(!plan.selected.some((row) => row.index === 41));
 });
 
 test('bổ sung chỉ gửi phần thiếu, lặp lại bị từ chối, toàn bộ bỏ đúng tin system', () => {
   const scope = scopeOf(makeMessages());
-  const first = A.planSelection(scope, { mode: 'replace', from: 1, to: 30 }, []);
+  const first = A.planSelection(scope, { mode: 'replace', from: 0, to: 29 }, []);
   const sources = first.covered.map((row) => ({ index: row.index, id: row.id, hash: row.hash }));
-  const ext = A.planSelection(scope, { mode: 'extend', from: 25, to: 45 }, sources);
+  const ext = A.planSelection(scope, { mode: 'extend', from: 24, to: 44 }, sources);
   assert.equal(ext.eventCount, 14);
-  assert.deepEqual(ext.selectedRanges, [[31, 41], [43, 45]]);
-  assert.deepEqual(ext.oldRanges, [[1, 30]]);
+  assert.deepEqual(ext.selectedRanges, [[30, 40], [42, 44]]);
+  assert.deepEqual(ext.oldRanges, [[0, 29]]);
   assert.equal(ext.covered.length, first.covered.length + ext.eventCount);
 
   const again = ext.covered.map((row) => ({ index: row.index, id: row.id, hash: row.hash }));
-  assert.throws(() => A.planSelection(scope, { mode: 'extend', from: 25, to: 45 }, again), { code: 'NO_NEW_MESSAGES' });
+  assert.throws(() => A.planSelection(scope, { mode: 'extend', from: 24, to: 44 }, again), { code: 'NO_NEW_MESSAGES' });
 
   const all = A.planSelection(scope, { mode: 'replace' }, []);
   assert.equal(all.eventCount, 60);
@@ -55,23 +55,23 @@ test('bổ sung chỉ gửi phần thiếu, lặp lại bị từ chối, toàn 
 
 test('khoảng sai bị từ chối và lượt người dùng cuối không bao giờ được chọn', () => {
   const scope = scopeOf(makeMessages());
-  for (const range of [{ from: 1 }, { to: 2 }, { from: 0, to: 2 }, { from: 9, to: 3 }, { from: 1, to: 62 }]) {
+  for (const range of [{ from: 1 }, { to: 2 }, { from: -1, to: 2 }, { from: 9, to: 3 }, { from: 1, to: 61 }]) {
     assert.throws(() => A.planSelection(scope, Object.assign({ mode: 'replace' }, range), []), /INVALID_RANGE/);
   }
   const userLast = A.buildScope(A.readChatMessages([
     { is_user: false, mes: 'Chào.' },
     { is_user: true, mes: 'Câu hỏi mới.' },
   ]), {});
-  assert.equal(userLast.pendingUser, 2);
+  assert.equal(userLast.pendingUser, 1);
   const plan = A.planSelection(userLast, { mode: 'replace' }, []);
-  assert.deepEqual(plan.selected.map((r) => r.index), [1]);
-  assert.deepEqual(plan.skipped, [{ index: 2, reason: 'pending_user' }]);
+  assert.deepEqual(plan.selected.map((r) => r.index), [0]);
+  assert.deepEqual(plan.skipped, [{ index: 1, reason: 'pending_user' }]);
 });
 
 test('gói tin đã dựng là bất hoạt: không gửi, escape < > {{ và giữ nội dung sau JSON', () => {
   const messages = makeMessages();
   const scope = scopeOf(messages);
-  const plan = A.planSelection(scope, { mode: 'replace', from: 1, to: 30 }, []);
+  const plan = A.planSelection(scope, { mode: 'replace', from: 0, to: 29 }, []);
   const meta = metaFor(scope);
   const req = A.planRequest({ plan, meta });
 
@@ -82,15 +82,15 @@ test('gói tin đã dựng là bất hoạt: không gửi, escape < > {{ và gi�
   const payload = req.messages[1].content;
   assert.equal(payload.includes('<'), false);
   assert.equal(payload.includes('{{'), false);
-  assert.equal(payload.includes('"index":42'), false);
+  assert.equal(payload.includes('"index":41'), false);
 
   const parsed = JSON.parse(payload);
-  assert.equal(parsed.events.find((e) => e.index === 24).content, messages[23].mes);
+  assert.equal(parsed.events.find((e) => e.index === 23).content, messages[23].mes);
   assert.deepEqual(parsed.events.map((e) => e.index), plan.selected.map((r) => r.index));
   assert.ok(req.bytes > 0);
   assert.equal(req.estimatedTokens, Math.ceil(new TextEncoder().encode(JSON.stringify(req.messages)).length / 3.35));
 
-  const injected = A.core().inject('{{lastMessage}} #1', [[1, 2]]);
+  const injected = A.core().inject('{{lastMessage}} #0', [[0, 1]]);
   assert.equal(injected.includes('{{'), false);
 });
 
@@ -113,8 +113,8 @@ test('bộ lọc profile: thiếu, lạ, trùng chat, danh sách lỗi và khôn
 test('duyệt kết quả AI, tắt/bật giữ nội dung, nguồn đổi thành cũ, sanitize bỏ trường lạ', () => {
   const scope = scopeOf(makeMessages());
   const meta = metaFor(scope);
-  const plan = A.planSelection(scope, { mode: 'replace', from: 1, to: 30 }, []);
-  const text = JSON.stringify({ indices: plan.selected.map((r) => r.index), complete: true, markdown: sampleMarkdown(1) });
+  const plan = A.planSelection(scope, { mode: 'replace', from: 0, to: 29 }, []);
+  const text = JSON.stringify({ indices: plan.selected.map((r) => r.index), complete: true, markdown: sampleMarkdown(0) });
   const doc = A.applyResultText(A.emptyDoc(), plan, text, meta);
   assert.equal(doc.enabled, true);
   assert.equal(doc.author, 'model');
@@ -137,10 +137,10 @@ test('duyệt kết quả AI, tắt/bật giữ nội dung, nguồn đổi thàn
 test('sửa tay giữ phạm vi, không gọi AI, chỉ kiểm Markdown', () => {
   const scope = scopeOf(makeMessages());
   const meta = metaFor(scope);
-  const plan = A.planSelection(scope, { mode: 'replace', from: 1, to: 30 }, []);
-  const manual = A.applyManualText(A.emptyDoc(), plan, sampleMarkdown(2), meta);
+  const plan = A.planSelection(scope, { mode: 'replace', from: 0, to: 29 }, []);
+  const manual = A.applyManualText(A.emptyDoc(), plan, sampleMarkdown(1), meta);
   assert.equal(manual.author, 'manual');
-  assert.equal(manual.markdown, sampleMarkdown(2));
+  assert.equal(manual.markdown, sampleMarkdown(1));
   assert.equal(manual.sources.length, 30);
   assert.throws(() => A.applyManualText(A.emptyDoc(), plan, '   ', meta), { code: 'INVALID_MARKDOWN' });
   assert.throws(() => A.applyManualText(A.emptyDoc(), plan, 'x'.repeat(12001), meta), { code: 'MARKDOWN_TOO_LARGE' });
@@ -164,15 +164,15 @@ test('tin hiển thị khác nội dung gốc được đếm cảnh báo, sổ 
   const meta = metaFor(scope);
   const req = A.planRequest({ plan, meta });
   const payload = JSON.parse(req.messages[1].content);
-  assert.equal(payload.events.find((e) => e.index === 3).content, 'Tin mẫu số 3.');
+  assert.equal(payload.events.find((e) => e.index === 2).content, 'Tin mẫu số 3.');
   assert.equal(payload.events.some((e) => e.content.includes('Bản hiển thị')), false);
 });
 
 test('bỏ tin theo lựa chọn của sổ là dữ liệu của sổ, không phải cờ ẩn của chat', () => {
   const messages = makeMessages();
   const scope = scopeOf(messages, [10]);
-  assert.deepEqual(scope.hidden.map((h) => [h.index, h.reason]), [[10, 'excluded'], [42, 'system']]);
-  const plan = A.planSelection(scope, { mode: 'replace', from: 1, to: 30 }, []);
+  assert.deepEqual(scope.hidden.map((h) => [h.index, h.reason]), [[10, 'excluded'], [41, 'system']]);
+  const plan = A.planSelection(scope, { mode: 'replace', from: 0, to: 29 }, []);
   assert.ok(!plan.selected.some((row) => row.index === 10));
   assert.ok(plan.skipped.some((row) => row.index === 10 && row.reason === 'excluded'));
   assert.equal(messages[9].is_hidden_from_prompt, undefined);

@@ -14,7 +14,7 @@ function setup(options) {
 }
 
 async function approveFirst({ app }) {
-  app.setScope({ mode: 'replace', from: 1, to: 30 });
+  app.setScope({ mode: 'replace', from: 0, to: 29 });
   await app.generate();
   await app.approve();
 }
@@ -35,29 +35,29 @@ test('bổ sung cho phép rút gọn câu cũ nhưng phải có bằng chứng c
   const ctx = setup();
   await approveFirst(ctx);
   const { app, host } = ctx;
-  app.setScope({ mode: 'extend', from: 25, to: 45 });
+  app.setScope({ mode: 'extend', from: 24, to: 44 });
   const request = host.request;
-  const indices = Array.from({ length: 15 }, (_, i) => 31 + i).filter(i => i !== 42);
-  host.request = async () => JSON.stringify({ indices, markdown: sampleMarkdown(31), complete: true });
+  const indices = Array.from({ length: 15 }, (_, i) => 30 + i).filter(i => i !== 41);
+  host.request = async () => JSON.stringify({ indices, markdown: sampleMarkdown(30), complete: true });
   await assert.rejects(app.generate(), { code: 'EXTEND_DROPS_OLD' });
-  host.request = async () => JSON.stringify({ indices, markdown: sampleMarkdown(1), complete: true });
+  host.request = async () => JSON.stringify({ indices, markdown: sampleMarkdown(0), complete: true });
   await assert.rejects(app.generate(), { code: 'INVALID_CITATION' });
   host.request = request;
   await app.generate();
-  assert.match(app.view().draftText, /#31/);
-  assert.match(app.view().draftText, /#1\)/);
+  assert.match(app.view().draftText, /#30/);
+  assert.match(app.view().draftText, /#0\)/);
   await app.approve();
   assert.equal(host.calls[1].doc.sources.length, 44);
 });
 
 test('sửa tay không thể trích dẫn tin ẩn hoặc vùng ngoài sổ', async () => {
   const { app } = setup();
-  app.setScope({ mode: 'replace', from: 31, to: 50 });
+  app.setScope({ mode: 'replace', from: 30, to: 49 });
   await app.generate();
-  for (const cite of ['#1', '#41–43', '#42', '#51']) {
+  for (const cite of ['#0', '#40–42', '#41', '#50']) {
     assert.throws(() => app.setDraftManual('Edited ' + cite), { code: 'INVALID_CITATION' });
   }
-  app.setDraftManual('Edited #31.');
+  app.setDraftManual('Edited #30.');
   await app.approve();
   assert.equal(app.view().docAuthor, 'manual');
 });

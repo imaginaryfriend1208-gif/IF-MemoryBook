@@ -47,7 +47,7 @@ test('ST: gửi đúng profile, không gửi tin ẩn, chỉ chèn bản đã du
   assert.ok(limit > 3000);
   assert.equal(options.includePreset, false);
   assert.equal(options.stream, false);
-  assert.deepEqual(JSON.parse(messages[1].content).events.map(e => e.index), [1, 3, 4, 5]);
+  assert.deepEqual(JSON.parse(messages[1].content).events.map(e => e.index), [0, 2, 3, 4]);
   assert.equal(f.prompt[1], '');
   assert.equal(f.saves.length, 0);
   await f.app.approve();
@@ -56,7 +56,7 @@ test('ST: gửi đúng profile, không gửi tin ẩn, chỉ chèn bản đã du
   assert.equal(f.manager.selectedProfile, 'main');
   assert.equal(f.prompt[2], 0);
   assert.equal(f.prompt[4], false);
-  assert.deepEqual(JSON.parse(f.prompt[1].split('\n')[1]).ranges, [[1, 1], [3, 5]]);
+  assert.deepEqual(JSON.parse(f.prompt[1].split('\n')[1]).ranges, [[0, 0], [2, 4]]);
   assert.doesNotMatch(JSON.stringify(f.saves), /ref-memory|Tin mẫu số/);
   f.ctx.chat.push({ is_user: true, mes: 'new question' });
   f.app.markSourcesChanged();
@@ -66,8 +66,8 @@ test('ST: gửi đúng profile, không gửi tin ẩn, chỉ chèn bản đã du
   f.app.setScope({ mode: 'extend' });
   await f.app.generate();
   const data = JSON.parse(f.requests[1][1][1].content);
-  assert.equal(data.markdown, sampleMarkdown(1));
-  assert.deepEqual(data.events.map(e => e.index), [6, 7]);
+  assert.equal(data.markdown, sampleMarkdown(0));
+  assert.deepEqual(data.events.map(e => e.index), [5, 6]);
   await f.app.approve();
   assert.equal(f.app.state().doc.sources.length, 6);
   await f.app.disable();

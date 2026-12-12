@@ -59,7 +59,7 @@ test('tạo nháp bằng profile riêng không lưu, duyệt mới lưu đúng c
   const before = clone(host.state.messages);
   const ref = host.state.messages;
   app.setProfile('p-mem');
-  app.setScope({ mode: 'replace', from: 31, to: 60 });
+  app.setScope({ mode: 'replace', from: 30, to: 59 });
 
   const preview = await app.generate();
   assert.equal(preview.plan.eventCount, 29);
@@ -79,7 +79,7 @@ test('tạo nháp bằng profile riêng không lưu, duyệt mới lưu đúng c
   assert.equal(doc.author, 'model');
   assert.equal(doc.enabled, true);
   assert.equal(doc.sources.length, 29);
-  assert.equal(doc.sources.some((s) => s.index === 42), false);
+  assert.equal(doc.sources.some((s) => s.index === 41), false);
   assert.equal(JSON.stringify(doc).includes('secret'), false);
   assert.equal(JSON.stringify(doc).includes('url'), false);
 
@@ -90,7 +90,7 @@ test('tạo nháp bằng profile riêng không lưu, duyệt mới lưu đúng c
 test('mỗi chat một sổ: đổi chat thấy sổ riêng, quay lại khôi phục đúng sổ cũ', async () => {
   const { host, app } = setup();
   app.setProfile('p-mem');
-  app.setScope({ mode: 'replace', from: 1, to: 30 });
+  app.setScope({ mode: 'replace', from: 0, to: 29 });
   await app.generate();
   await app.approve();
   const markdownA = app.view().currentMarkdown;
@@ -112,7 +112,7 @@ test('mỗi chat một sổ: đổi chat thấy sổ riêng, quay lại khôi ph
 
 test('sửa nguồn sau xem trước làm nháp cũ và chặn duyệt, không ghi gì', async () => {
   const { host, app } = setup();
-  app.setScope({ mode: 'replace', from: 1, to: 30 });
+  app.setScope({ mode: 'replace', from: 0, to: 29 });
   await app.generate();
   assert.equal(app.view().draftSource, 'model');
 
@@ -144,7 +144,7 @@ test('không tạo hai yêu cầu song song', async () => {
 
 test('sửa tay phải lưu trước khi duyệt và được đánh dấu nguồn manual', async () => {
   const { host, app } = setup();
-  app.setScope({ mode: 'replace', from: 1, to: 30 });
+  app.setScope({ mode: 'replace', from: 0, to: 29 });
   await app.generate();
   const manual = sampleMarkdown(2);
   app.setDraftManual(manual);
@@ -160,7 +160,7 @@ test('sửa tay phải lưu trước khi duyệt và được đánh dấu ngu�
 test('tắt giữ nội dung, bật lại dùng lại, xóa rỗng nhưng không đụng tin nhắn', async () => {
   const { host, app } = setup();
   const before = clone(host.state.messages);
-  app.setScope({ mode: 'replace', from: 1, to: 30 });
+  app.setScope({ mode: 'replace', from: 0, to: 29 });
   await app.generate();
   await app.approve();
   const markdown = app.view().currentMarkdown;
@@ -183,7 +183,7 @@ test('tắt giữ nội dung, bật lại dùng lại, xóa rỗng nhưng không
 
 test('lưu lỗi không đổi trạng thái trong bộ nhớ và không tạo sổ dở', async () => {
   const { host, app } = setup();
-  app.setScope({ mode: 'replace', from: 1, to: 30 });
+  app.setScope({ mode: 'replace', from: 0, to: 29 });
   await app.generate();
   host.state.failSave = true;
   await assert.rejects(app.approve(), { code: 'SAVE_FAILED' });
@@ -206,24 +206,24 @@ test('gói tin dự kiến vượt 1 MiB bị chặn trước khi lưu', async (
 
 test('bổ sung vùng dùng sổ đã duyệt làm nguồn trước và chỉ thêm tin thiếu', async () => {
   const { host, app } = setup();
-  app.setScope({ mode: 'replace', from: 1, to: 30 });
+  app.setScope({ mode: 'replace', from: 0, to: 29 });
   await app.generate();
   await app.approve();
   const firstDoc = host.calls[0].doc;
 
-  app.setScope({ mode: 'extend', from: 25, to: 45 });
+  app.setScope({ mode: 'extend', from: 24, to: 44 });
   const preview = await app.generate();
   assert.equal(preview.plan.eventCount, 14);
-  assert.deepEqual(preview.plan.addedRanges, [[31, 41], [43, 45]]);
+  assert.deepEqual(preview.plan.addedRanges, [[30, 40], [42, 44]]);
   assert.equal((await app.approve()).revision, '2');
   const doc = host.calls[1].doc;
   assert.equal(doc.sources.length, firstDoc.sources.length + 14);
-  assert.equal(doc.sources.filter((s) => s.index === 42).length, 0);
+  assert.equal(doc.sources.filter((s) => s.index === 41).length, 0);
 });
 
 test('bổ sung khi chưa có sổ bị từ chối, không ghi', async () => {
   const { host, app } = setup();
-  app.setScope({ mode: 'extend', from: 1, to: 30 });
+  app.setScope({ mode: 'extend', from: 0, to: 29 });
   await assert.rejects(app.generate(), { code: 'STALE' });
   assert.deepEqual(host.calls, []);
 });

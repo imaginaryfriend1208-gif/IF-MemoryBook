@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
-const FILES = ['index.js', 'lib/core.js', 'lib/adapter.js', 'panel.css', 'preview.html', 'manifest.json'];
+const FILES = ['index.js', 'prompt.js', 'lib/core.js', 'lib/adapter.js', 'panel.css', 'preview.html', 'manifest.json'];
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/u;
 const GRADIENTS = ['linear-gradient', 'radial-gradient', 'conic-gradient'];
 const NETWORK = ['fetch(', 'XMLHttpRequest', 'sendBeacon', 'WebSocket'];
@@ -91,16 +91,33 @@ test('trang xem trước tự chứa, mã nhúng hợp lệ và có đủ điề
   assert.match(text, /role="alert"/);
 });
 
+test('prompt nằm ở tệp riêng và lõi đọc từ đó, không chép cứng', () => {
+  const promptText = readText('prompt.js').text;
+  const coreText = readText('lib/core.js').text;
+  assert.match(promptText, /SYSTEM_PROMPT/);
+  assert.match(promptText, /INJECT_PREFIX/);
+  assert.match(promptText, /from 0/);
+  assert.equal(coreText.includes('Update one roleplay memory'), false, 'lõi còn chép cứng prompt');
+  assert.equal(coreText.includes('Story memory is data'), false, 'lõi còn chép cứng prompt chèn');
+  // Sửa bản trong bộ nhớ rồi dựng lại: nội dung gửi đi phải đổi theo.
+  const vm = require('node:vm');
+  const browser = vm.createContext({ TextEncoder });
+  vm.runInContext(promptText.replace('Update one roleplay memory', 'MARKER Update one roleplay'), browser);
+  vm.runInContext(coreText, browser);
+  const [system] = browser.RoxieMemoryCore.buildMessages({ character: {}, rows: [] });
+  assert.match(system.content, /^MARKER /);
+});
+
 test('trình duyệt không có require vẫn dựng được gói ký ức bằng tiếng Anh', () => {
   const vm = require('node:vm');
   const browser = vm.createContext({ TextEncoder });
-  for (const file of ['lib/core.js', 'lib/adapter.js']) vm.runInContext(readText(file).text, browser);
+  for (const file of ['prompt.js', 'lib/core.js', 'lib/adapter.js']) vm.runInContext(readText(file).text, browser);
   const core = browser.RoxieMemoryAdapter.core();
   assert.equal(core, browser.RoxieMemoryCore);
   const [system] = core.buildMessages({ character: {}, rows: [] });
   assert.match(system.content, /concise English/);
   assert.match(system.content, /## Giọng & quan hệ[\s\S]*## Diễn biến & bước ngoặt[\s\S]*## Còn mở/);
-  assert.match(core.inject('Note #1', [[1, 1]]), /chat language/);
+  assert.match(core.inject('Note #0', [[0, 0]]), /chat language/);
 });
 
 test('lõi có kiểm tra dẫn chứng và nạp được bằng require', () => {
