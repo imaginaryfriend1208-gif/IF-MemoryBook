@@ -65,6 +65,9 @@ test('manifest đúng trường bắt buộc, không phụ thuộc cứng và kh
   assert.equal(typeof manifest.author, 'string');
   assert.equal(manifest.display_name, 'IF-MemoryBook');
   assert.equal(manifest.version, require('../index.js').version);
+  // The adapter carries its own version into the panel view model.
+  assert.equal(manifest.version, require('../lib/adapter.js').VERSION);
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
   assert.equal(manifest.js, 'index.js');
   assert.equal(manifest.css, 'panel.css');
   assert.equal(manifest.minimum_client_version, '1.19.1');

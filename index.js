@@ -1,7 +1,7 @@
 'use strict';
 
 (function (root) {
-  const VERSION = '1.0.0';
+  const VERSION = '1.0.1';
   const ERROR_TEXT = {
     BUSY: 'Đang có một bản xem trước; chờ hoàn tất rồi thử lại.',
     DRAFT_STALE: 'Nguồn đã đổi sau khi xem trước; tạo lại bản xem trước trước khi duyệt.',
