@@ -66,7 +66,7 @@ test('tạo nháp bằng profile riêng không lưu, duyệt mới lưu đúng c
   assert.equal(app.view().draftSource, 'model');
   assert.equal(app.view().status, 'empty');
   assert.deepEqual(host.calls, []);
-  assert.match(app.view().draftText, /## Còn mở/);
+  assert.match(app.view().draftText, /## Open & Off-Page/);
   assert.match(app.view().notes.join('\n'), /Kiểm tra bản nháp/);
 
   const saved = await app.approve();

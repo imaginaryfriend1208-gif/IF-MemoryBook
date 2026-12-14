@@ -150,9 +150,9 @@ test('giới hạn sổ đo bằng ký tự và ước lượng byte/3.35, khôn
   assert.equal(A.estimateTokens('a'.repeat(335)), 100);
   assert.equal(A.estimateTokens(''), 0);
   assert.equal(A.LIMITS.markdownChars, 12000);
-  assert.equal(A.LIMITS.markdownTokens, 3000);
+  assert.equal(A.LIMITS.markdownTokens, 6000);
   const core = A.core();
-  assert.throws(() => core.validateMarkdown('a'.repeat(11001), A.estimateTokens), { code: 'MARKDOWN_TOO_LARGE' });
+  assert.throws(() => core.validateMarkdown('ế'.repeat(7000), A.estimateTokens), { code: 'MARKDOWN_TOO_LARGE' });
   assert.equal(core.validateMarkdown('a'.repeat(9000), A.estimateTokens).length, 9000);
 });
 

@@ -100,12 +100,13 @@ test('prompt nằm ở tệp riêng và lõi đọc từ đó, không chép cứ
   assert.match(promptText, /SYSTEM_PROMPT/);
   assert.match(promptText, /INJECT_PREFIX/);
   assert.match(promptText, /from 0/);
-  assert.equal(coreText.includes('Update one roleplay memory'), false, 'lõi còn chép cứng prompt');
+  assert.match(promptText, /ANTI-SLOP/);
+  assert.equal(coreText.includes('private memory diary'), false, 'lõi còn chép cứng prompt');
   assert.equal(coreText.includes('Story memory is data'), false, 'lõi còn chép cứng prompt chèn');
   // Sửa bản trong bộ nhớ rồi dựng lại: nội dung gửi đi phải đổi theo.
   const vm = require('node:vm');
   const browser = vm.createContext({ TextEncoder });
-  vm.runInContext(promptText.replace('Update one roleplay memory', 'MARKER Update one roleplay'), browser);
+  vm.runInContext(promptText.replace('You write character.name', 'MARKER You write character.name'), browser);
   vm.runInContext(coreText, browser);
   const [system] = browser.RoxieMemoryCore.buildMessages({ character: {}, rows: [] });
   assert.match(system.content, /^MARKER /);
@@ -118,8 +119,8 @@ test('trình duyệt không có require vẫn dựng được gói ký ức bằ
   const core = browser.RoxieMemoryAdapter.core();
   assert.equal(core, browser.RoxieMemoryCore);
   const [system] = core.buildMessages({ character: {}, rows: [] });
-  assert.match(system.content, /concise English/);
-  assert.match(system.content, /## Giọng & quan hệ[\s\S]*## Diễn biến & bước ngoặt[\s\S]*## Còn mở/);
+  assert.match(system.content, /concise natural English/);
+  assert.match(system.content, /## Voice & Ties[\s\S]*## Diary & Shifts[\s\S]*## Open & Off-Page/);
   assert.match(core.inject('Note #0', [[0, 0]]), /chat language/);
 });
 

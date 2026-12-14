@@ -44,7 +44,7 @@ test('ST: gửi đúng profile, không gửi tin ẩn, chỉ chèn bản đã du
   assert.equal(f.requests.length, 1);
   const [profile, messages, limit, options] = f.requests[0];
   assert.equal(profile, 'memory');
-  assert.ok(limit > 3000);
+  assert.ok(limit >= 8192);
   assert.equal(options.includePreset, false);
   assert.equal(options.stream, false);
   assert.deepEqual(JSON.parse(messages[1].content).events.map(e => e.index), [0, 2, 3, 4]);
@@ -149,7 +149,7 @@ test('ST: giữ lại phản hồi hỏng để chỉ đúng chỗ cắt, và xo
   const f = fixture();
   const service = f.ctx.ConnectionManagerRequestService;
   const indices = [0, 2, 3, 4];
-  const truncated = '{"indices":[0,2,3,4],"markdown":"## Giọng & quan hệ\\nA part';
+  const truncated = '{"indices":[0,2,3,4],"markdown":"## Voice & Ties\\nA part';
   service.sendRequest = async () => ({ content: truncated });
   await assert.rejects(f.app.generate(), { code: 'INVALID_RESULT' });
   const diag = f.app.view().diagnostic;

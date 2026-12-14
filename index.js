@@ -1,7 +1,7 @@
 'use strict';
 
 (function (root) {
-  const VERSION = '1.0.1';
+  const VERSION = '1.0.2';
   const ERROR_TEXT = {
     BUSY: 'Đang có một bản xem trước; chờ hoàn tất rồi thử lại.',
     DRAFT_STALE: 'Nguồn đã đổi sau khi xem trước; tạo lại bản xem trước trước khi duyệt.',
@@ -11,7 +11,7 @@
     INVALID_MODE: 'Chế độ chọn vùng không hợp lệ.',
     NO_NEW_MESSAGES: 'Không có tin mới trong vùng đã chọn.',
     REQUEST_TOO_LARGE: 'Vùng chọn quá lớn cho một lượt. Chia thành đoạn khoảng 100–200 tin rồi bổ sung dần.',
-    MARKDOWN_TOO_LARGE: 'Sổ vượt 12.000 ký tự hoặc ước lượng 3.000 token.',
+    MARKDOWN_TOO_LARGE: 'Sổ vượt 12.000 ký tự hoặc ước lượng 6.000 token.',
     INVALID_MARKDOWN: 'Nội dung sổ không hợp lệ hoặc rỗng.',
     NO_DRAFT: 'Chưa có bản nháp để duyệt.',
     NO_PLAN: 'Cần bản xem trước để giữ nguyên phạm vi.',
@@ -437,7 +437,7 @@
       </div>
     </div>
     <details class="rmx-more"><summary>Quản lý sổ</summary>
-      <p class="rmx-status">Mỗi lượt khoảng 120k token. Sổ tối đa 12.000 ký tự, khoảng 3.000 token. Tắt sổ vẫn giữ nội dung.</p>
+      <p class="rmx-status">Mỗi lượt khoảng 120k token. Sổ tối đa 12.000 ký tự, khoảng 6.000 token. Tắt sổ vẫn giữ nội dung.</p>
       <div class="rmx-actions">
         <button type="button" id="rmx-reload">Tải lại chat</button>
         <button type="button" id="rmx-disable">Tắt sổ</button>
@@ -622,9 +622,9 @@
       async request(id, messages, signal) {
         let result;
         try {
-          // The note alone may reach 3000 tokens, so the reply budget needs
+          // The note alone may reach 6000 tokens, so the reply budget needs
           // headroom or the JSON is cut mid-string and cannot be parsed.
-          result = await current().ConnectionManagerRequestService.sendRequest(id, messages, 4096,
+          result = await current().ConnectionManagerRequestService.sendRequest(id, messages, 8192,
             { stream: false, signal, extractData: true, includePreset: false, includeInstruct: false });
         } catch {
           throw A.fail(signal.aborted ? 'EPOCH_STALE' : 'REQUEST_FAILED');

@@ -234,7 +234,7 @@
       </div>
     </div>
     <details class="rmx-more"><summary>Quản lý sổ</summary>
-      <p class="rmx-status">Mỗi lượt khoảng 120k token. Sổ tối đa 12.000 ký tự, khoảng 3.000 token. Tắt sổ vẫn giữ nội dung.</p>
+      <p class="rmx-status">Mỗi lượt khoảng 120k token. Sổ tối đa 12.000 ký tự, khoảng 6.000 token. Tắt sổ vẫn giữ nội dung.</p>
       <div class="rmx-actions">
         <button type="button" id="reload">Tải lại mẫu</button>
         <button type="button" id="disable">Tắt sổ</button>
@@ -476,7 +476,7 @@
   function bytes(text) { return new TextEncoder().encode(text).length; }
   function estimate(text) { return Math.ceil(bytes(text) / 3.35); }
 
-  var PREVIEW_HEADINGS = ['## Giọng & quan hệ', '## Diễn biến & bước ngoặt', '## Còn mở'];
+  var PREVIEW_HEADINGS = ['## Voice & Ties', '## Diary & Shifts', '## Open & Off-Page'];
 
   function splitSections(markdown) {
     var out = [[], [], []];
@@ -648,7 +648,7 @@
     var text = elDraft.value;
     if (!state.plan) { showError('Cần bản xem trước để giữ nguyên phạm vi.'); return; }
     if ([...text].length > 12000) { showError('Sổ vượt 12.000 ký tự.'); return; }
-    if (estimate(text) > 3000) { showError('Sổ vượt ước lượng 3.000 token.'); return; }
+    if (estimate(text) > 6000) { showError('Sổ vượt ước lượng 6.000 token.'); return; }
     if (!/[^\s]/.test(text)) { showError('Sổ rỗng.'); return; }
     reader.finish();
     state.draft = text;

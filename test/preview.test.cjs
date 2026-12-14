@@ -132,12 +132,12 @@ test('trang xem trước: số liệu mặc định khớp lõi (29 tin, bỏ #4
 
 test('trang xem trước: xem trước rồi duyệt cập nhật sổ, không đụng gì khác', () => {
   byId.preview.click();
-  assert.match(byId.draft.value, /## Giọng & quan hệ/);
+  assert.match(byId.draft.value, /## Voice & Ties/);
   assert.equal(byId.approve.disabled, false);
 
   byId.approve.click();
   assert.match(byId.statusLine.textContent, /Sẵn sàng/);
-  assert.match(byId.old.textContent, /## Còn mở/);
+  assert.match(byId.old.textContent, /## Open & Off-Page/);
   assert.equal(byId.clear.disabled, false);
 });
 

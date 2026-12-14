@@ -95,12 +95,12 @@ const TRIAL = path.resolve(__dirname, '..');
 function sampleMarkdown(cite) {
   const n = Number.isSafeInteger(cite) ? cite : 0;
   return [
-    '## Giọng & quan hệ',
-    'Chị em, xưng chị em khi chỉ có hai người (#' + n + ').',
-    '## Diễn biến & bước ngoặt',
-    'Kha hứa mang miếng nối, chưa thực hiện (#' + n + ').',
-    '## Còn mở',
-    'Chưa rõ ai hát, còn chờ trả lời (#' + n + ').',
+    '## Voice & Ties',
+    'I call Kha "em" and keep "chị" when only the two of us are in the room (#' + n + ').',
+    '## Diary & Shifts',
+    '[Rainy night] Kha promised to bring splicing tape tomorrow morning (#' + n + ').',
+    '## Open & Off-Page',
+    'Still unsure who sang on the reel, waiting on an answer (#' + n + ').',
   ].join('\n');
 }
 
