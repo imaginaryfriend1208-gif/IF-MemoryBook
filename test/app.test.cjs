@@ -31,7 +31,7 @@ test('profile riêng: chọn Memory hợp lệ, trùng chat bị chặn, profile
   app.setProfile('p-mem');
   assert.equal(app.view().profileOk, true);
   assert.match(app.view().profileText, /Profile Memory/);
-  assert.equal(host.state.profileRef, 'p-mem');
+  assert.equal(host.state.settings.profileId, 'p-mem');
   assert.equal(JSON.stringify(app.view()).includes('secret-id'), false);
 
   const reloaded = entry.createApp(host);

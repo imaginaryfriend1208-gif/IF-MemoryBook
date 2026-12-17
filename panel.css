@@ -42,6 +42,10 @@
 .rmx-panel .rmx-caption small, .rmx-panel .rmx-hint, .rmx-panel .rmx-notes, .rmx-panel .rmx-summary, .rmx-panel .rmx-count { font-size: 12px; line-height: 1.35; font-weight: 400; color: var(--rmx-muted); }
 .rmx-panel .rmx-count, .rmx-panel .rmx-summary, .rmx-panel .rmx-range { font-variant-numeric: tabular-nums; }
 .rmx-panel .rmx-hint { margin-top: -5px; }
+.rmx-panel .rmx-auto label { display: flex; align-items: center; gap: 6px; min-height: 34px; }
+.rmx-panel .rmx-auto input[type="checkbox"] { margin: 0; accent-color: var(--rmx-gold); }
+.rmx-panel .rmx-auto input[type="number"] { width: 5em; }
+.rmx-panel .rmx-auto input:disabled { opacity: .58; }
 .rmx-panel .rmx-hint[data-ok="0"], .rmx-panel .bad { color: var(--rmx-gold); }
 .rmx-panel :is(button,select,input:where([type="number"]),textarea) {
   display: block; margin: 0; min-height: 34px; padding: 5px 8px; max-width: 100%;

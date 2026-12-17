@@ -1,7 +1,8 @@
 'use strict';
 
 (function (root) {
-  const VERSION = '1.0.2';
+  const VERSION = '1.1.0';
+  const validKeep = n => Number.isSafeInteger(n) && n >= 0;
   const ERROR_TEXT = {
     BUSY: 'Đang có một bản xem trước; chờ hoàn tất rồi thử lại.',
     DRAFT_STALE: 'Nguồn đã đổi sau khi xem trước; tạo lại bản xem trước trước khi duyệt.',
@@ -44,7 +45,7 @@
     const state = {
       meta: null, scope: null, profiles: [], profileCheck: null, profileId: '',
       doc: null, status: 'empty', plan: null, draft: null, busy: null, notice: null,
-      diagnostic: null,
+      diagnostic: null, autoHide: true, keepRecent: 10,
       mode: 'replace', from: null, to: null, exclusions: [],
     };
     let epoch = 0;
@@ -58,18 +59,63 @@
       return vm;
     }
 
-    function readSource() {
+    function readSource(messages = host.readChat()) {
       const meta = { ...host.getChatMeta(), voice: '', exclusions: state.exclusions.slice() };
-      const scope = A.buildScope(A.readChatMessages(host.readChat()), meta);
+      const scope = A.buildScope(A.readChatMessages(messages), meta);
       meta.fingerprint = A.scopeFingerprint(scope, meta);
       return { scope, meta };
     }
 
+    let injected = '';
     function syncPrompt() {
       state.status = A.docStatus(state.doc, state.scope, state.meta);
       const safe = state.status === 'ready' && state.meta.chatKey && !state.groupBlocked && !state.busy?.saving &&
         !(regenerating && state.doc.sources.at(-1).index === state.scope.total - 1);
-      host.setPrompt(safe ? A.core().inject(state.doc.markdown, A.ranges(state.doc.sources)) : '');
+      injected = safe ? A.core().inject(state.doc.markdown, A.ranges(state.doc.sources)) : '';
+      host.setPrompt(injected);
+    }
+
+    function intercept(promptRows, _contextSize, _abort, type) {
+      if (!state.autoHide || !injected || state.busy?.saving || host.getPrompt() !== injected) return;
+      const original = host.readChat();
+      if (!Array.isArray(promptRows) || promptRows === original || promptRows.length <= state.keepRecent) return;
+      const { scope, meta } = readSource(original);
+      if (meta.chatKey !== state.meta.chatKey || meta.owner !== state.meta.owner ||
+          A.docStatus(state.doc, scope, meta) !== 'ready') {
+        markSourcesChanged();
+        return;
+      }
+
+      // ST 1.19.1 reindexes after filtering and rewrites mes (regex, files, reasoning).
+      // Verify the whole shallow-copy mapping before touching the generation buffer.
+      const tools = host.canUseTools();
+      const visible = scope.rows.filter(({ index }) => !original[index].is_system ||
+        (tools && Array.isArray(original[index].extra?.tool_invocations)));
+      if (type === 'swipe') visible.pop();
+      if (visible.length !== promptRows.length) return;
+      const covered = new Set(state.doc.sources.map(s => s.index));
+      let keep = state.keepRecent;
+      for (let i = visible.length - 1; i >= 0; i--) {
+        const row = visible[i], source = original[row.index], copy = promptRows[i];
+        if (copy?.index !== i || copy.extra !== source.extra || copy.is_user !== source.is_user ||
+            copy.is_system !== source.is_system || copy.send_date !== source.send_date) return;
+        if (row.role === 'system' || row.role === 'tool' || !row.content.trim()) continue;
+        if (keep > 0) {
+          covered.delete(row.index);
+          keep--;
+        }
+      }
+      if (type === 'continue') covered.delete(visible.at(-1).index);
+      if (type === 'swipe' || type === 'regenerate') {
+        // The reply is gone from the prompt, so its question is active again.
+        const question = visible.findLast(row => row.role === 'user');
+        if (question) covered.delete(question.index);
+      }
+      let write = 0;
+      for (let i = 0; i < visible.length; i++) {
+        if (!covered.has(visible[i].index)) promptRows[write++] = promptRows[i];
+      }
+      promptRows.length = write;
     }
 
     function loadProfiles() {
@@ -107,7 +153,10 @@
       state.notice = null;
       state.diagnostic = null;
       state.from = state.to = null;
-      state.profileId = host.getProfileRef() || '';
+      const settings = host.getSettings();
+      state.profileId = settings.profileId || '';
+      state.autoHide = settings.autoHide !== false;
+      state.keepRecent = validKeep(settings.keepRecent) ? settings.keepRecent : 10;
       const base = host.getChatMeta();
       state.groupBlocked = base.kind === 'group';
       state.doc = base.chatKey && !state.groupBlocked ? A.sanitizeDoc(host.loadDoc(base.chatKey)) : null;
@@ -152,13 +201,26 @@
       return emit();
     }
 
+    function saveSettings() {
+      host.saveSettings({ profileId: state.profileId, autoHide: state.autoHide, keepRecent: state.keepRecent });
+    }
+
     function setProfile(id) {
       if (state.profileId !== id) {
         invalidate();
         state.profileId = id || '';
-        host.saveProfileRef(state.profileId);
+        saveSettings();
       }
       return refreshProfiles();
+    }
+
+    function setAutoHide(enabled, keepRecent) {
+      if (typeof enabled !== 'boolean') throw new TypeError('autoHide');
+      if (!validKeep(keepRecent)) throw new TypeError('keepRecent');
+      state.autoHide = enabled;
+      state.keepRecent = keepRecent;
+      saveSettings();
+      return emit();
     }
 
     function setScope({ mode, from, to }) {
@@ -279,7 +341,7 @@
     }
 
     return {
-      version: VERSION, refresh, view, subscribe, setProfile, setScope, setDraftManual, approve,
+      version: VERSION, refresh, view, subscribe, setProfile, setAutoHide, intercept, setScope, setDraftManual, approve,
       disable: () => setEnabled(false), enable: () => setEnabled(true),
       clear: () => save(null, 'Đã xóa sổ của chat này.'),
       markSourcesChanged, beforeGeneration, refreshProfiles, generate,
@@ -388,6 +450,11 @@
           <select id="rmx-profile" aria-describedby="rmx-profileHint"></select>
         </label>
         <p class="rmx-hint" id="rmx-profileHint"></p>
+        <div class="rmx-caption rmx-auto">
+          <label><input id="rmx-autoHide" type="checkbox" aria-describedby="rmx-hideHint">Auto Hide</label>
+          <label>Giữ <input id="rmx-keepRecent" type="number" min="0" step="1" inputmode="numeric" required> tin gần nhất</label>
+        </div>
+        <p class="rmx-hint" id="rmx-hideHint">Khi dùng sổ đã duyệt, không gửi lại tin đã phủ cho AI. Tin gốc vẫn hiện trong chat.</p>
         <div class="rmx-caption">Phạm vi <small id="rmx-total"></small></div>
         <div class="rmx-modes" role="radiogroup" aria-label="Cách cập nhật sổ">
           <label class="rmx-mode"><input type="radio" name="rmx-mode" value="replace" id="rmx-replace" checked><span>Viết lại</span></label>
@@ -454,6 +521,7 @@
     const $ = id => section.querySelector('#rmx-' + id);
     const reader = bindReader($);
     const from = $('from'), to = $('to'), profile = $('profile');
+    const autoHide = $('autoHide'), keepRecent = $('keepRecent');
     let pendingRange = false;
     let displayedChat;
     async function run(fn) {
@@ -491,6 +559,10 @@
         for (const p of vm.profileOptions) profile.append(new Option(p.label, p.id));
       }
       profile.value = vm.profileId;
+      autoHide.checked = vm.autoHide;
+      autoHide.disabled = vm.busy;
+      keepRecent.value = String(vm.keepRecent);
+      keepRecent.disabled = vm.busy || !vm.autoHide;
       $('profileHint').textContent = vm.profileOk ? 'Dùng riêng cho ký ức.' : vm.profileText;
       $('profileHint').dataset.ok = vm.profileOk ? '1' : '0';
       $('replace').checked = vm.mode === 'replace';
@@ -530,6 +602,14 @@
       reader.finish();
       app.setScope({ mode, from: from.value, to: to.value });
     }
+    autoHide.addEventListener('change', () => run(() => app.setAutoHide(autoHide.checked, app.view().keepRecent)));
+    keepRecent.addEventListener('change', () => run(() => {
+      if (!validKeep(keepRecent.valueAsNumber)) {
+        keepRecent.value = String(app.view().keepRecent);
+        throw new Error('Số tin cần giữ phải là số nguyên từ 0 trở lên.');
+      }
+      app.setAutoHide(autoHide.checked, keepRecent.valueAsNumber);
+    }));
     profile.addEventListener('change', () => run(() => {
       if (discard()) app.setProfile(profile.value);
       else render(app.view());
@@ -613,10 +693,12 @@
       getChatMeta, getProfiles,
       readChat: () => current().chat || [],
       getChatProfileId: () => current().extensionSettings.connectionManager?.selectedProfile,
-      getProfileRef: () => current().extensionSettings.ifMemoryBook?.profileId || '',
-      saveProfileRef(id) {
+      getPrompt: () => current().extensionPrompts?.if_memory_book?.value,
+      canUseTools: () => current().isToolCallingSupported?.() === true,
+      getSettings: () => current().extensionSettings.ifMemoryBook || {},
+      saveSettings(patch) {
         const c = current();
-        c.extensionSettings.ifMemoryBook = { profileId: id };
+        c.extensionSettings.ifMemoryBook = { ...c.extensionSettings.ifMemoryBook, ...patch };
         c.saveSettingsDebounced();
       },
       async request(id, messages, signal) {
@@ -676,7 +758,11 @@
     on(['GENERATION_ENDED', 'GENERATION_STOPPED'], () => app.beforeGeneration());
     on(['CONNECTION_PROFILE_CREATED', 'CONNECTION_PROFILE_UPDATED', 'CONNECTION_PROFILE_DELETED',
       'CONNECTION_PROFILE_LOADED', 'APP_READY'], app.refreshProfiles);
-    return () => { for (const [type, fn] of subscriptions) eventSource.removeListener(type, fn); };
+    root.ifMemoryBookAutoHide = app.intercept;
+    return () => {
+      if (root.ifMemoryBookAutoHide === app.intercept) delete root.ifMemoryBookAutoHide;
+      for (const [type, fn] of subscriptions) eventSource.removeListener(type, fn);
+    };
   }
 
   async function boot() {

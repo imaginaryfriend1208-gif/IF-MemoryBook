@@ -18,7 +18,12 @@ function fixture() {
     getCurrentChatId() { return ctx.chatId; },
     saveSettingsDebounced() {},
     async saveMetadata() { saves.push(structuredClone(ctx.chatMetadata)); },
-    setExtensionPrompt(...args) { prompts.push(args); },
+    extensionPrompts: {},
+    isToolCallingSupported: () => true,
+    setExtensionPrompt(...args) {
+      prompts.push(args);
+      ctx.extensionPrompts[args[0]] = { value: args[1] };
+    },
     ConnectionManagerRequestService: {
       async sendRequest(...args) {
         requests.push(args);
@@ -36,6 +41,129 @@ function fixture() {
   return { app, manager, requests, saves, get ctx() { return ctx; }, get prompt() { return prompts.at(-1); },
     switchTo(next) { ctx = { ...ctx, ...next }; app.refresh(); } };
 }
+
+// ST 1.19.1 reindexes shallow copies after filtering system messages and swipe.
+function promptCopy(ctx, type = 'normal') {
+  const rows = ctx.chat.filter(m => !m.is_system || (ctx.isToolCallingSupported() && Array.isArray(m.extra?.tool_invocations)));
+  if (type === 'swipe') rows.pop();
+  return rows.map((m, index) => ({ ...m, mes: 'regex: ' + m.mes, index }));
+}
+
+function send(f, type = 'normal') {
+  f.app.beforeGeneration(type);
+  const rows = promptCopy(f.ctx, type);
+  f.app.intercept(rows, 8192, null, type);
+  return rows.map(m => m.index);
+}
+
+test('Auto Hide: hook của ST chỉ lọc sau duyệt, giữ 10 tin gần nhất và không ghi chat', async () => {
+  const f = fixture();
+  f.switchTo({ chat: makeMessages(13) });
+  const original = structuredClone(f.ctx.chat);
+  await f.app.generate();
+  assert.equal(send(f).length, 13);
+  await f.app.approve();
+  const key = require('../manifest.json').generate_interceptor;
+  const disconnect = entry.connect({ eventTypes: {} }, f.app);
+  try {
+    assert.equal(typeof globalThis[key], 'function');
+    const rows = promptCopy(f.ctx);
+    globalThis[key](rows, 8192, null, 'normal');
+    assert.deepEqual(rows.map(m => m.index), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    globalThis[key](f.ctx.chat, 8192, null, 'normal');
+    assert.deepEqual(f.ctx.chat, original);
+  } finally { disconnect(); }
+  assert.equal(globalThis[key], undefined);
+  assert.equal(f.saves.length, 1);
+});
+
+test('Auto Hide: đúng nguồn rời rạc sau /hide, giữ tin mới và tool, không lọc khi sổ tắt hoặc xóa', async () => {
+  const f = fixture();
+  f.app.setScope({ from: 0, to: 0 });
+  await f.app.generate();
+  f.app.setAutoHide(true, 0);
+  await f.app.approve();
+  f.app.setScope({ mode: 'extend', from: 3, to: 4 });
+  await f.app.generate();
+  assert.deepEqual(send(f), [1, 2, 3]);
+  await f.app.approve();
+  f.ctx.chat.push({ is_system: true, extra: { tool_invocations: [{}] }, mes: 'tool' }, { is_user: true, mes: 'new' });
+  const original = structuredClone(f.ctx.chat);
+  assert.deepEqual(send(f), [1, 4, 5]);
+  f.app.setAutoHide(true, 2);
+  assert.deepEqual(send(f), [1, 3, 4, 5]);
+  f.app.setAutoHide(false, 0);
+  assert.equal(send(f).length, 6);
+  assert.ok(f.prompt[1]);
+  f.app.setAutoHide(true, 0);
+  await f.app.disable();
+  assert.equal(send(f).length, 6);
+  await f.app.enable();
+  assert.deepEqual(send(f), [1, 4, 5]);
+  await f.app.clear();
+  assert.equal(send(f).length, 6);
+  assert.deepEqual(f.ctx.chat, original);
+});
+
+test('Auto Hide: giữ ngữ cảnh nếu prompt bị rút, nguồn đổi, tạo lại hoặc bản sao không khớp', async () => {
+  const f = fixture();
+  f.app.setAutoHide(true, 0);
+  await f.app.generate();
+  await f.app.approve();
+  assert.deepEqual(send(f, 'continue'), [3]);
+  assert.deepEqual(send(f, 'swipe'), [0, 1, 2]);
+  assert.deepEqual(send(f, 'regenerate'), [0, 1, 2, 3]);
+  f.app.beforeGeneration('normal');
+  const reordered = promptCopy(f.ctx).reverse();
+  f.app.intercept(reordered, 8192, null, 'normal');
+  assert.equal(reordered.length, 4);
+  const rows = promptCopy(f.ctx);
+  f.ctx.extensionPrompts.if_memory_book.value = '';
+  f.app.intercept(rows, 8192, null, 'normal');
+  assert.equal(rows.length, 4);
+  f.app.beforeGeneration('normal');
+  f.ctx.chat[0].mes += ' edited';
+  f.app.intercept(rows, 8192, null, 'normal');
+  assert.equal(rows.length, 4);
+  assert.equal(send(f).length, 4);
+  assert.equal(f.app.view().status, 'stale');
+  assert.equal(f.prompt[1], '');
+});
+
+test('Auto Hide: giữ câu hỏi khi vuốt với mức 0, không dùng sổ ở chat khác', async () => {
+  const f = fixture();
+  f.app.setAutoHide(true, 0);
+  f.app.setScope({ from: 0, to: 3 });
+  await f.app.generate();
+  await f.app.approve();
+  assert.deepEqual(send(f), [3]);
+  assert.deepEqual(send(f, 'swipe'), [2]);
+  f.ctx.chatMetadata = { integrity: 'other' };
+  f.ctx.chatId = 'other';
+  const rows = promptCopy(f.ctx);
+  f.app.intercept(rows, 8192, null, 'normal');
+  assert.equal(rows.length, 4);
+  assert.equal(f.prompt[1], '');
+});
+
+test('Auto Hide: đổi profile không mất thiết lập; giá trị sai không làm ẩn thêm tin', () => {
+  const f = fixture();
+  assert.equal(f.app.view().autoHide, true);
+  assert.equal(f.app.view().keepRecent, 10);
+  f.app.setAutoHide(false, 0);
+  f.app.setProfile('main');
+  f.app.refresh();
+  assert.equal(f.app.view().autoHide, false);
+  assert.equal(f.app.view().keepRecent, 0);
+  f.app.setAutoHide(true, 3);
+  assert.equal(f.ctx.extensionSettings.ifMemoryBook.profileId, 'main');
+  assert.throws(() => f.app.setAutoHide(true, -1));
+  assert.throws(() => f.app.setAutoHide(true, 1.2));
+  assert.equal(f.app.view().keepRecent, 3);
+  f.ctx.extensionSettings.ifMemoryBook.keepRecent = -1;
+  f.app.refresh();
+  assert.equal(f.app.view().keepRecent, 10);
+});
 
 test('ST: gửi đúng profile, không gửi tin ẩn, chỉ chèn bản đã duyệt và giữ nó khi có tin mới', async () => {
   const f = fixture();

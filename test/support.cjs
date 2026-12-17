@@ -38,7 +38,7 @@ function makeHost(options) {
     ],
     chatProfileId: opts.chatProfileId === undefined ? 'p-chat' : opts.chatProfileId,
     failSave: false,
-    profileRef: '',
+    settings: {},
     kind: opts.kind || 'solo',
     characterKey: opts.characterKey || 'char:miên',
   };
@@ -73,8 +73,10 @@ function makeHost(options) {
       return state.profiles;
     },
     getChatProfileId() { return state.chatProfileId; },
-    getProfileRef() { return state.profileRef; },
-    saveProfileRef(id) { state.profileRef = id; },
+    getSettings() { return state.settings; },
+    saveSettings(patch) { Object.assign(state.settings, patch); },
+    getPrompt() { return state.prompt; },
+    canUseTools() { return false; },
     loadDoc(key) { return docs.get(key) || null; },
     saveDoc(key, doc) {
       if (state.failSave) throw Object.assign(new Error('SAVE_FAILED'), { code: 'SAVE_FAILED' });

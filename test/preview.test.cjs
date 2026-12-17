@@ -130,6 +130,21 @@ test('trang xem trước: số liệu mặc định khớp lõi (29 tin, bỏ #4
   assert.equal(byId.generate.disabled, true);
 });
 
+test('trang xem trước: Auto Hide mặc định giữ 10 tin, cho phép 0 và tắt', () => {
+  assert.equal(byId.autoHide.checked, true);
+  assert.equal(byId.keepRecent.value, '10');
+  byId.keepRecent.value = '0';
+  fire(byId.keepRecent, 'change');
+  byId.autoHide.checked = false;
+  fire(byId.autoHide, 'change');
+  assert.equal(byId.keepRecent.disabled, true);
+  byId.autoHide.checked = true;
+  fire(byId.autoHide, 'change');
+  assert.equal(byId.keepRecent.disabled, false);
+  assert.equal(byId.keepRecent.value, '0');
+  assert.equal(byId.generate.disabled, true);
+});
+
 test('trang xem trước: xem trước rồi duyệt cập nhật sổ, không đụng gì khác', () => {
   byId.preview.click();
   assert.match(byId.draft.value, /## Voice & Ties/);
